@@ -25,6 +25,9 @@ compile_object("${runtime}/crt0.s" "${WORK}/crt0.kro")
 compile_object("${runtime}/syscalls.s" "${WORK}/syscalls.kro")
 compile_object("${runtime}/eh.s" "${WORK}/eh.kro")
 compile_object("${runtime}/libc.c" "${WORK}/libc.kro")
+# Guest stdio goes through the display, so the link needs its object as well;
+# the guest-program harness links the same list.
+compile_object("${runtime}/display.c" "${WORK}/display.kro")
 
 set(sources
     string_copy.c
@@ -39,7 +42,7 @@ foreach(source IN LISTS sources)
     execute_process(
         COMMAND "${KRLD}" --gc-sections
                 "${WORK}/crt0.kro" "${WORK}/syscalls.kro" "${WORK}/eh.kro"
-                "${WORK}/libc.kro" "${WORK}/${name}.kro"
+                "${WORK}/libc.kro" "${WORK}/display.kro" "${WORK}/${name}.kro"
                 -o "${WORK}/${name}.kr216"
         RESULT_VARIABLE link_result
         OUTPUT_VARIABLE link_output

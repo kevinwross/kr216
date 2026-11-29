@@ -194,6 +194,10 @@ int main(int argc, char** argv) {
     bool display_dump = false;
     bool display_input_given = false;
     std::string display_input;
+    // The refill lambda below outlives the block that arms it, so the cursor into
+    // display_input must too: a block-local captured by reference dangled, and the
+    // release build then read garbage and delivered no input.
+    std::size_t display_position = 0;
     std::string symbols_path;
     const char* image_path = nullptr;
 
@@ -328,23 +332,22 @@ int main(int argc, char** argv) {
         // has armed it, and close the source when the script is exhausted so the guest observes
         // DISPLAY_END_OF_INPUT and a getchar loop terminates. A last line without a newline is
         // delivered as the final line at the close.
-        std::size_t position = 0;
-        machine.set_display_input_refill([&machine, &display_input, &position] {
+        machine.set_display_input_refill([&machine, &display_input, &display_position] {
             if (machine.display().line_ready()) {
                 return;
             }
-            if (position < display_input.size()) {
+            if (display_position < display_input.size()) {
                 if (!machine.display().editor_active()) {
                     return;  // the poll that arms the editor has not run yet
                 }
-                std::size_t end = display_input.find('\n', position);
+                std::size_t end = display_input.find('\n', display_position);
                 if (end == std::string::npos) {
                     end = display_input.size();
                 } else {
                     ++end;
                 }
-                machine.display().push_text(display_input.substr(position, end - position));
-                position = end;
+                machine.display().push_text(display_input.substr(display_position, end - display_position));
+                display_position = end;
                 return;
             }
             machine.display().close_input();

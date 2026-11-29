@@ -23,6 +23,22 @@ enum class TrapCode : std::uint8_t {
     AddressError = 4,
 };
 
+// The trap that stopped the machine, kept from the moment it was raised: the
+// access that failed (address, width, direction, fetch), and the PC of the
+// instruction that made it rather than the handler the machine moved to. A
+// cascade of traps keeps the first cause, so a missing vector table does not
+// replace the real fault with the fetch fault that followed it.
+struct Trap {
+    bool valid = false;
+    TrapCode code = TrapCode::AddressError;
+    std::uint16_t pc = 0;
+    std::uint16_t sp = 0;  // the SP before the trap frame was pushed
+    std::uint16_t address = 0;
+    std::uint8_t width = 0;
+    bool write = false;
+    bool fetch = false;
+};
+
 // Construction options for the devices the machine owns. The defaults are the reference
 // configuration: an 80x30 text display, white on black (krc::display's defaults,
 // docs/display-abi.md).
@@ -66,6 +82,7 @@ public:
 
     [[nodiscard]] StopReason reason() const noexcept { return reason_; }
     [[nodiscard]] int exit_code() const noexcept { return exit_code_; }
+    [[nodiscard]] const Trap& trap() const noexcept { return trap_; }
 
     // Registers for the debugger and the tests. `state()` is mutable so a harness can seed a
     // program; the instruction implementations use the same helpers so R0/R1 stay constant.
@@ -114,7 +131,10 @@ public:
     void set_display_input_refill(std::function<void()> refill);
 
 private:
-    // Checked byte access: MMIO dispatch, null-page and reserved-window traps.
+    // Checked byte access: MMIO dispatch, null-page and reserved-window traps. The
+    // `_impl` forms do not record a trap; the public widths call them and record one
+    // failure at the width the instruction asked for, so a word read that fails on
+    // its second byte still reports the word's base address and width.
     bool read8(std::uint16_t address, std::uint8_t& out);
     bool write8(std::uint16_t address, std::uint8_t value);
     bool read16(std::uint16_t address, std::uint16_t& out);
@@ -123,10 +143,18 @@ private:
     bool write64(std::uint16_t address, std::uint64_t value);
     bool read32(std::uint16_t address, std::uint32_t& out);
     bool write32(std::uint16_t address, std::uint32_t value);
-    bool read_io8(std::uint16_t address, std::uint8_t& out);
-    bool write_io8(std::uint16_t address, std::uint8_t value);
-    bool read_io16(std::uint16_t address, std::uint16_t& out);
-    bool write_io16(std::uint16_t address, std::uint16_t value);
+    bool read8_impl(std::uint16_t address, std::uint8_t& out);
+    bool write8_impl(std::uint16_t address, std::uint8_t value);
+    bool read16_impl(std::uint16_t address, std::uint16_t& out);
+    bool write16_impl(std::uint16_t address, std::uint16_t value);
+    bool read32_impl(std::uint16_t address, std::uint32_t& out);
+    bool write32_impl(std::uint16_t address, std::uint32_t value);
+    bool read64_impl(std::uint16_t address, std::uint64_t& out);
+    bool write64_impl(std::uint16_t address, std::uint64_t value);
+    bool read_io8_impl(std::uint16_t address, std::uint8_t& out);
+    bool write_io8_impl(std::uint16_t address, std::uint8_t value);
+    bool read_io16_impl(std::uint16_t address, std::uint16_t& out);
+    bool write_io16_impl(std::uint16_t address, std::uint16_t value);
 
     [[nodiscard]] std::uint16_t reg_read(std::uint8_t index) const noexcept;
     void reg_write(std::uint8_t index, std::uint16_t value) noexcept;
@@ -138,7 +166,12 @@ private:
     bool execute(const Instruction& instruction);
     bool execute_fp(const Instruction& instruction);
     void raise_trap(TrapCode code, std::uint16_t saved_pc);
-    [[nodiscard]] bool fault_address();
+    // Records the first trap and raises the address-error vector: the address,
+    // width and direction describe the access the instruction asked for.
+    bool access_fault(std::uint16_t address, std::uint8_t width, bool write,
+                      bool fetch = false);
+    void record_trap(TrapCode code, std::uint16_t pc, std::uint16_t address,
+                     std::uint8_t width, bool write, bool fetch);
 
     // Integer operations with the flag rules of ISA section 10.
     void alu_add(std::uint8_t dest, std::uint16_t value, std::uint16_t carry_in);
@@ -179,6 +212,7 @@ private:
     std::uint16_t current_pc_ = 0;
     std::uint8_t current_length_ = 0;
     bool pc_set_ = false;  // set by a control-flow instruction, so execute_one must not advance
+    Trap trap_;
 
     // Console, timer and system registers.
     std::string console_input_;

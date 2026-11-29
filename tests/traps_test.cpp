@@ -185,6 +185,88 @@ void test_no_room_for_frame() {
     check(iret.machine.reason() == kr216::StopReason::Faulted, "IRET without a frame faults");
 }
 
+void test_trap_record() {
+    // A word read through the null page records the access, and the cascade that
+    // follows a zero vector keeps the first cause instead of replacing it with the
+    // fetch fault at PC 0.
+    {
+        Program program({0x8E, 0x23});  // ld r2, [r3]
+        program.set(3, 0);
+        program.run(1);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid, "a data fault is recorded");
+        check(trap.code == kr216::TrapCode::AddressError, "the data fault is an address error");
+        check(trap.address == 0, "the fault address is the null page");
+        check(trap.width == 2, "the word read records its width");
+        check(!trap.write, "a read records its direction");
+        check(!trap.fetch, "a data fault is not a fetch");
+        check(trap.pc == 0x0200, "the faulting instruction is the recorded PC");
+        check(trap.sp == kStartSp, "the recorded SP is the pre-trap stack pointer");
+        program.run(20000);
+        check(program.machine.reason() == kr216::StopReason::Faulted,
+              "a zero vector cascades to Faulted");
+        check(program.machine.trap().code == kr216::TrapCode::AddressError &&
+                  !program.machine.trap().fetch && program.machine.trap().address == 0,
+              "the cascade keeps the first cause");
+    }
+    // A byte store records width 1 and the write direction.
+    {
+        Program program({0x92, 0x23});  // stb [r3], r2
+        program.set(3, 0);
+        program.run(1);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.address == 0 && trap.width == 1 && trap.write,
+              "a byte store records width, address and direction");
+    }
+    // An undefined I/O register is an address error at that register.
+    {
+        Program program({0x8F, 0x23});  // st [r3], r2
+        program.set(3, 0xFF06);
+        program.run(1);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.address == 0xFF06 && trap.width == 2 && trap.write,
+              "an undefined I/O register records the register address");
+    }
+    // A fetch fault marks itself as one.
+    {
+        Program program({0x00});
+        program.set(14, 0);
+        program.run(1);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.fetch && trap.address == 0 && trap.width == 1,
+              "a fetch fault records fetch and its address");
+        check(trap.pc == 0, "the fetch fault records the fetch PC");
+    }
+    // Breakpoint and illegal operand record their code and PC, no access details.
+    {
+        Program program({0x72});  // BRK
+        program.vector(kr216::TrapCode::Breakpoint, 0x0300);
+        program.run(1);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.code == kr216::TrapCode::Breakpoint && trap.pc == 0x0200 &&
+                  trap.width == 0,
+              "a breakpoint records its code and PC");
+    }
+    {
+        Program program({0x52, 0x01, 0x00, 0x53, 0x00, 0x00, 0xD9, 0x23});  // div by zero
+        program.run(3);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.code == kr216::TrapCode::IllegalOperand &&
+                  trap.pc == 0x0206 && trap.width == 0,
+              "an illegal operand records its code and PC");
+    }
+    // IRET clears the record: a later fault is a new report.
+    {
+        Program program({0x72, 0x77});  // BRK; IRET
+        program.vector(kr216::TrapCode::Breakpoint, 0x0300);
+        program.machine.write_memory(0x0300, 0x77);
+        program.run(2);
+        check(program.machine.reason() == kr216::StopReason::Running &&
+                  !program.machine.trap().valid,
+              "a successful IRET clears the trap record");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -194,6 +276,7 @@ int main() {
     test_trace();
     test_nested_traps();
     test_no_room_for_frame();
+    test_trap_record();
 
     if (failures != 0) {
         std::fprintf(stderr, "traps_test: %d failure(s)\n", failures);

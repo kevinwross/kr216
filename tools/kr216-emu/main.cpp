@@ -4,6 +4,7 @@
 // bytes survive redirection. The exit status follows the guest's `exit` call, which is what a
 // test harness checks.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -22,7 +23,7 @@ namespace {
 void usage(const char* program) {
     std::fprintf(stderr,
                  "usage: %s [--max-instructions N] [--input TEXT] [--inputfile PATH] [--dump-disassembly]\n"
-                 "          [--display-input TEXT] [--display-dump] image\n"
+                 "          [--display-input TEXT] [--display-dump] [--symbols PATH] image\n"
                  "\n"
                  "  --max-instructions N  stop after N instructions (default 10000000; 0 = no limit)\n"
                  "  --max-steps N         alias for --max-instructions\n"
@@ -33,8 +34,153 @@ void usage(const char* program) {
                  "                        source closes when the text is exhausted, so the guest sees EOF\n"
                  "  --display-inputfile PATH  read that display input from a file instead\n"
                  "  --display-dump        print the console bytes and the display screen after the run\n"
-                 "  --dump-disassembly    print the executable section's instructions first\n",
+                 "  --dump-disassembly    print the executable section's instructions first\n"
+                 "  --symbols PATH        label the trap PC and stack from a `krc --dump-symbols` listing\n",
                  program);
+}
+
+// A function range from a `krc --dump-symbols` listing:
+//   function main 0x0208-0x0234 frame=12 type=i32
+// The name is whatever sits between "function " and the range, so an operator
+// spelled with spaces still parses.
+struct FunctionSymbol {
+    std::string name;
+    std::uint16_t start = 0;
+    std::uint16_t end = 0;
+};
+
+bool load_symbols(const char* path, std::vector<FunctionSymbol>& symbols) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        std::fprintf(stderr, "kr216: cannot open symbols %s\n", path);
+        return false;
+    }
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.rfind("function ", 0) != 0) {
+            continue;
+        }
+        const std::size_t range = line.rfind(" 0x");
+        if (range == std::string::npos) {
+            continue;
+        }
+        const char* numbers = line.c_str() + range + 1;
+        char* parsed = nullptr;
+        const unsigned long start = std::strtoul(numbers, &parsed, 0);
+        if (parsed == numbers || *parsed != '-') {
+            continue;
+        }
+        const char* end_text = parsed + 1;
+        const unsigned long end = std::strtoul(end_text, &parsed, 0);
+        if (parsed == end_text) {
+            continue;
+        }
+        symbols.push_back({line.substr(9, range - 9),
+                           static_cast<std::uint16_t>(start),
+                           static_cast<std::uint16_t>(end)});
+    }
+    std::sort(symbols.begin(), symbols.end(),
+              [](const FunctionSymbol& left, const FunctionSymbol& right) {
+                  return left.start < right.start;
+              });
+    return true;
+}
+
+std::string label_for(const std::vector<FunctionSymbol>& symbols, std::uint16_t address) {
+    const FunctionSymbol* found = nullptr;
+    for (const auto& symbol : symbols) {
+        if (symbol.start > address) {
+            break;
+        }
+        found = &symbol;
+    }
+    if (found == nullptr || address >= found->end) {
+        return {};
+    }
+    if (address == found->start) {
+        return found->name;
+    }
+    char offset[16] = {};
+    std::snprintf(offset, sizeof offset, "+0x%04x", address - found->start);
+    return found->name + offset;
+}
+
+const char* trap_name(kr216::TrapCode code) {
+    switch (code) {
+    case kr216::TrapCode::Breakpoint: return "breakpoint";
+    case kr216::TrapCode::IllegalInstruction: return "illegal instruction";
+    case kr216::TrapCode::IllegalOperand: return "illegal operand";
+    case kr216::TrapCode::AddressError: return "address error";
+    }
+    return "trap";
+}
+
+// The report's stack: the FP chain first ([FP] is the caller's FP and [FP+2] the
+// return address, kr216-isa.md section 10.7), then, when the chain yields fewer
+// than two frames, a bounded scan of the words above the interrupted SP. A scanned
+// word that lands inside a known function is a candidate, not a frame: a local can
+// hold a code address too, which is why the two are printed separately.
+void print_stack(const kr216::Machine& machine,
+                 const std::vector<FunctionSymbol>& symbols,
+                 std::uint16_t fault_pc, std::uint16_t interrupted_sp) {
+    std::fprintf(stderr, "  stack:\n");
+    std::vector<std::uint16_t> shown;
+    const auto print = [&](unsigned depth, std::uint16_t pc) {
+        const std::string label = label_for(symbols, pc);
+        std::fprintf(stderr, "    #%u 0x%04X%s%s\n", depth, pc,
+                     label.empty() ? "" : "  ", label.c_str());
+        shown.push_back(pc);
+    };
+    print(0, fault_pc);
+    std::uint16_t frame = machine.state().r[13];
+    unsigned depth = 1;
+    while (depth <= 16 && frame != 0) {
+        if ((frame & 1u) != 0u || frame < 0x0100 ||
+            static_cast<std::uint32_t>(frame) + 3 > 0xFFF0) {
+            std::fprintf(stderr, "    (unwindable at 0x%04X)\n", frame);
+            break;
+        }
+        const std::uint16_t next = machine.read_memory_word(frame);
+        const std::uint16_t return_pc =
+            machine.read_memory_word(static_cast<std::uint16_t>(frame + 2));
+        if (return_pc == 0) {
+            std::fprintf(stderr,
+                         "    (frame 0x%04X: [fp]=0x%04X [fp+2]=0x%04X)\n",
+                         frame, next, return_pc);
+            break;
+        }
+        print(depth, return_pc);
+        ++depth;
+        if (next <= frame) {
+            break;
+        }
+        frame = next;
+    }
+    if (shown.size() < 2 && interrupted_sp != 0) {
+        const std::uint32_t limit = std::min<std::uint32_t>(
+            static_cast<std::uint32_t>(interrupted_sp) + 256, 0xFEF0);
+        std::fprintf(stderr, "    scan from sp=0x%04X:\n", interrupted_sp);
+        bool found = false;
+        for (std::uint32_t at = interrupted_sp; at + 2 <= limit; at += 2) {
+            const std::uint16_t word =
+                machine.read_memory_word(static_cast<std::uint16_t>(at));
+            if (word == 0) {
+                continue;
+            }
+            const std::string label = label_for(symbols, word);
+            if (label.empty() ||
+                std::find(shown.begin(), shown.end(), word) != shown.end()) {
+                continue;
+            }
+            std::fprintf(stderr, "      sp+0x%02X 0x%04X  %s  (candidate)\n",
+                         static_cast<unsigned>(at - interrupted_sp), word,
+                         label.c_str());
+            found = true;
+        }
+        if (!found) {
+            std::fprintf(stderr, "      (no candidate return addresses)\n");
+        }
+    }
 }
 
 }  // namespace
@@ -48,6 +194,7 @@ int main(int argc, char** argv) {
     bool display_dump = false;
     bool display_input_given = false;
     std::string display_input;
+    std::string symbols_path;
     const char* image_path = nullptr;
 
     // The four debugging instruments described in debug-instruments.md. They are
@@ -97,6 +244,8 @@ int main(int argc, char** argv) {
             display_input_given = true;
         } else if (argument == "--display-dump") {
             display_dump = true;
+        } else if (argument == "--symbols" && index + 1 < argc) {
+            symbols_path = argv[++index];
         } else if (argument == "--dump-disassembly") {
             dump = true;
         } else if (argument == "--watch" && index + 1 < argc) {
@@ -124,6 +273,12 @@ int main(int argc, char** argv) {
     }
     if (image_path == nullptr) {
         usage(argv[0]);
+        return 2;
+    }
+
+    std::vector<FunctionSymbol> symbols;
+    if (!symbols_path.empty() &&
+        !load_symbols(symbols_path.c_str(), symbols)) {
         return 2;
     }
 
@@ -355,9 +510,52 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "kr216: instruction budget exhausted (%zu)\n", budget);
         }
         return 3;
-    case kr216::StopReason::Faulted:
-        std::fprintf(stderr, "kr216: faulted with no room for a trap frame\n");
+    case kr216::StopReason::Faulted: {
+        const kr216::Trap& trap = machine.trap();
+        const std::uint16_t pc = trap.valid ? trap.pc : machine.state().r[14];
+        const std::string pc_label = label_for(symbols, pc);
+        // The trap frame keeps the interrupted SP at EFP+6; when no frame could be
+        // pushed (EFP is zero) the machine is still on the faulting stack. The record
+        // keeps the SP from before the first frame, so a zero-vector cascade cannot
+        // report the SP of its last frame instead.
+        const std::uint16_t efp = machine.state().r[12];
+        const std::uint16_t interrupted_sp =
+            trap.valid ? trap.sp
+                       : (efp != 0 ? static_cast<std::uint16_t>(efp + 6)
+                                   : machine.state().r[15]);
+        if (trap.valid && trap.code == kr216::TrapCode::AddressError) {
+            if (trap.fetch) {
+                std::fprintf(stderr,
+                             "trap %u (%s) at 0x%04X while fetching an instruction\n",
+                             static_cast<unsigned>(trap.code), trap_name(trap.code),
+                             trap.address);
+            } else {
+                std::fprintf(stderr, "trap %u (%s) at 0x%04X while %s %u byte%s\n",
+                             static_cast<unsigned>(trap.code), trap_name(trap.code),
+                             trap.address, trap.write ? "writing" : "reading",
+                             static_cast<unsigned>(trap.width),
+                             trap.width == 1 ? "" : "s");
+            }
+            std::fprintf(stderr, "  pc 0x%04X%s%s\n", pc,
+                         pc_label.empty() ? "" : "  ", pc_label.c_str());
+        } else if (trap.valid) {
+            std::fprintf(stderr, "trap %u (%s) at 0x%04X%s%s\n",
+                         static_cast<unsigned>(trap.code), trap_name(trap.code), pc,
+                         pc_label.empty() ? "" : "  ", pc_label.c_str());
+        } else {
+            std::fprintf(stderr, "kr216: faulted at 0x%04X%s%s\n", pc,
+                         pc_label.empty() ? "" : "  ", pc_label.c_str());
+        }
+        std::fprintf(stderr,
+                     "  fp=0x%04X sp=0x%04X r2=0x%04X r3=0x%04X r4=0x%04X r5=0x%04X\n",
+                     machine.state().r[13], interrupted_sp, machine.state().r[2],
+                     machine.state().r[3], machine.state().r[4], machine.state().r[5]);
+        std::fprintf(stderr, "  r6=0x%04X r7=0x%04X r8=0x%04X r9=0x%04X\n",
+                     machine.state().r[6], machine.state().r[7], machine.state().r[8],
+                     machine.state().r[9]);
+        print_stack(machine, symbols, pc, interrupted_sp);
         return 4;
+    }
     }
     return 4;
 }

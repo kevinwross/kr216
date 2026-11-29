@@ -2,7 +2,12 @@
 #
 # Required: KRC, KRLD, EMU, SOURCE_ROOT, SOURCE, WORK, EXPECT_EXIT
 # Optional: EXTRA_SOURCE, EXPECT_DISPLAY, EXPECT_CONSOLE_ABSENT, DISPLAY_INPUT, NO_CRT0,
-#           MAX_INSTRUCTIONS, EXPECT_OUTPUT, CHECK_SYMBOLS
+#           MAX_INSTRUCTIONS, EXPECT_OUTPUT, CHECK_SYMBOLS, EXPECT_TRAP
+#
+# EXPECT_TRAP is a semicolon-separated list of substrings that must appear in the
+# emulator's stderr trap report. It also generates the symbol listing from the image
+# with `krc --dump-symbols` and passes it as --symbols, so a label assertion cannot
+# drift from the image it describes.
 #
 # The program's stdin/stdout is the text display (the runtime's putchar/puts/printf and
 # getchar), so EXPECT_DISPLAY asserts on the screen text; EXPECT_OUTPUT stays the debug serial
@@ -67,6 +72,20 @@ if(NOT DEFINED MAX_INSTRUCTIONS OR MAX_INSTRUCTIONS STREQUAL "")
     set(MAX_INSTRUCTIONS 1000000)
 endif()
 
+# A trap row needs labels. The listing is generated from the image it describes, so
+# it cannot drift from it; the emulator reads the `function NAME 0xSTART-0xEND`
+# lines and does not parse KDBG itself.
+if(DEFINED EXPECT_TRAP AND NOT EXPECT_TRAP STREQUAL "")
+    execute_process(
+        COMMAND "${KRC}" --dump-symbols "${image}"
+        OUTPUT_FILE "${WORK}/program.sym"
+        RESULT_VARIABLE symbols_result
+        ERROR_VARIABLE symbols_error)
+    if(NOT symbols_result EQUAL 0)
+        message(FATAL_ERROR "krc --dump-symbols failed (${symbols_result}):\n${symbols_error}")
+    endif()
+endif()
+
 # The `|` separator keeps newlines out of the test command line: a scripted line becomes a
 # newline in a file the emulator reads, and a trailing `|` supplies the final newline.
 set(run_arguments --max-instructions ${MAX_INSTRUCTIONS})
@@ -78,6 +97,9 @@ endif()
 if(DEFINED EXPECT_DISPLAY AND NOT EXPECT_DISPLAY STREQUAL "")
     list(APPEND run_arguments --display-dump)
 endif()
+if(DEFINED EXPECT_TRAP AND NOT EXPECT_TRAP STREQUAL "")
+    list(APPEND run_arguments --symbols "${WORK}/program.sym")
+endif()
 list(APPEND run_arguments "${image}")
 
 execute_process(
@@ -88,6 +110,19 @@ execute_process(
 string(REPLACE "\r\n" "\n" output "${output}")
 if(NOT result EQUAL EXPECT_EXIT)
     message(FATAL_ERROR "expected exit ${EXPECT_EXIT}, got ${result}\n${output}${error}")
+endif()
+
+# The trap report is stderr; each EXPECT_TRAP entry is a substring that must be
+# there (the address line, a label, a stack frame or a candidate).
+if(DEFINED EXPECT_TRAP AND NOT EXPECT_TRAP STREQUAL "")
+    foreach(expected IN LISTS EXPECT_TRAP)
+        string(FIND "${error}" "${expected}" position)
+        if(position EQUAL -1)
+            message(FATAL_ERROR
+                "expected trap text '${expected}' missing from stderr:\n${error}\n"
+                "stdout:\n${output}")
+        endif()
+    endforeach()
 endif()
 
 # With a screen assertion the emulator prints `console:` and `display:` sections; the console

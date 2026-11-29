@@ -51,6 +51,7 @@ void Machine::reset() {
     current_pc_ = 0;
     current_length_ = 0;
     pc_set_ = false;
+    trap_ = Trap{};
     console_input_pos_ = 0;
     timer_counter_ = 0;
     timer_compare_ = 0;
@@ -116,75 +117,133 @@ void Machine::console_put(char byte) {
 
 // ---- checked memory access ---------------------------------------------------------
 
-bool Machine::fault_address() {
+void Machine::record_trap(TrapCode code, std::uint16_t pc, std::uint16_t address,
+                          std::uint8_t width, bool write, bool fetch) {
+    if (trap_.valid) return;  // the first cause is the one worth reporting
+    trap_.valid = true;
+    trap_.code = code;
+    trap_.pc = pc;
+    // Both callers record before the trap frame is pushed, so this is the stack the
+    // fault used; a cascade of traps must not replace it with a frame-allocating SP.
+    trap_.sp = state_.r[15];
+    trap_.address = address;
+    trap_.width = width;
+    trap_.write = write;
+    trap_.fetch = fetch;
+}
+
+bool Machine::access_fault(std::uint16_t address, std::uint8_t width, bool write, bool fetch) {
+    record_trap(TrapCode::AddressError, current_pc_, address, width, write, fetch);
     raise_trap(TrapCode::AddressError, current_pc_);
     return false;
 }
 
-bool Machine::read8(std::uint16_t address, std::uint8_t& out) {
-    if (address <= kNullPageEnd || address >= kReservedBase) return fault_address();
-    if (address >= kIoBase) return read_io8(address, out);
+bool Machine::read8_impl(std::uint16_t address, std::uint8_t& out) {
+    if (address <= kNullPageEnd || address >= kReservedBase) return false;
+    if (address >= kIoBase) return read_io8_impl(address, out);
     out = memory_[address];
     return true;
 }
 
-bool Machine::write8(std::uint16_t address, std::uint8_t value) {
-    if (address <= kNullPageEnd || address >= kReservedBase) return fault_address();
-    if (address >= kIoBase) return write_io8(address, value);
+bool Machine::write8_impl(std::uint16_t address, std::uint8_t value) {
+    if (address <= kNullPageEnd || address >= kReservedBase) return false;
+    if (address >= kIoBase) return write_io8_impl(address, value);
     memory_[address] = value;
     return true;
 }
 
-bool Machine::read16(std::uint16_t address, std::uint16_t& out) {
+bool Machine::read8(std::uint16_t address, std::uint8_t& out) {
+    if (!read8_impl(address, out)) return access_fault(address, 1, false);
+    return true;
+}
+
+bool Machine::write8(std::uint16_t address, std::uint8_t value) {
+    if (!write8_impl(address, value)) return access_fault(address, 1, true);
+    return true;
+}
+
+bool Machine::read16_impl(std::uint16_t address, std::uint16_t& out) {
     std::uint8_t low = 0;
     std::uint8_t high = 0;
-    if (!read8(address, low)) return false;
-    if (!read8(static_cast<std::uint16_t>(address + 1), high)) return false;
+    if (!read8_impl(address, low)) return false;
+    if (!read8_impl(static_cast<std::uint16_t>(address + 1), high)) return false;
     out = static_cast<std::uint16_t>(low | (high << 8));
     return true;
 }
 
-bool Machine::write16(std::uint16_t address, std::uint16_t value) {
-    if (!write8(address, static_cast<std::uint8_t>(value & 0xFF))) return false;
-    return write8(static_cast<std::uint16_t>(address + 1), static_cast<std::uint8_t>(value >> 8));
+bool Machine::write16_impl(std::uint16_t address, std::uint16_t value) {
+    if (!write8_impl(address, static_cast<std::uint8_t>(value & 0xFF))) return false;
+    return write8_impl(static_cast<std::uint16_t>(address + 1),
+                       static_cast<std::uint8_t>(value >> 8));
 }
 
-bool Machine::read32(std::uint16_t address, std::uint32_t& out) {
+bool Machine::read32_impl(std::uint16_t address, std::uint32_t& out) {
     std::uint16_t low = 0;
     std::uint16_t high = 0;
-    if (!read16(address, low)) return false;
-    if (!read16(static_cast<std::uint16_t>(address + 2), high)) return false;
+    if (!read16_impl(address, low)) return false;
+    if (!read16_impl(static_cast<std::uint16_t>(address + 2), high)) return false;
     out = static_cast<std::uint32_t>(low) | (static_cast<std::uint32_t>(high) << 16);
     return true;
 }
 
-bool Machine::write32(std::uint16_t address, std::uint32_t value) {
-    if (!write16(address, static_cast<std::uint16_t>(value & 0xFFFF))) return false;
-    return write16(static_cast<std::uint16_t>(address + 2), static_cast<std::uint16_t>(value >> 16));
+bool Machine::write32_impl(std::uint16_t address, std::uint32_t value) {
+    if (!write16_impl(address, static_cast<std::uint16_t>(value & 0xFFFF))) return false;
+    return write16_impl(static_cast<std::uint16_t>(address + 2),
+                        static_cast<std::uint16_t>(value >> 16));
 }
 
-bool Machine::read64(std::uint16_t address, std::uint64_t& out) {
+bool Machine::read64_impl(std::uint16_t address, std::uint64_t& out) {
     std::uint64_t value = 0;
     for (int i = 0; i < 4; ++i) {
         std::uint16_t word = 0;
-        if (!read16(static_cast<std::uint16_t>(address + 2 * i), word)) return false;
+        if (!read16_impl(static_cast<std::uint16_t>(address + 2 * i), word)) return false;
         value |= static_cast<std::uint64_t>(word) << (16 * i);
     }
     out = value;
     return true;
 }
 
-bool Machine::write64(std::uint16_t address, std::uint64_t value) {
+bool Machine::write64_impl(std::uint16_t address, std::uint64_t value) {
     for (int i = 0; i < 4; ++i) {
         const auto word = static_cast<std::uint16_t>((value >> (16 * i)) & 0xFFFF);
-        if (!write16(static_cast<std::uint16_t>(address + 2 * i), word)) return false;
+        if (!write16_impl(static_cast<std::uint16_t>(address + 2 * i), word)) return false;
     }
+    return true;
+}
+
+bool Machine::read16(std::uint16_t address, std::uint16_t& out) {
+    if (!read16_impl(address, out)) return access_fault(address, 2, false);
+    return true;
+}
+
+bool Machine::write16(std::uint16_t address, std::uint16_t value) {
+    if (!write16_impl(address, value)) return access_fault(address, 2, true);
+    return true;
+}
+
+bool Machine::read32(std::uint16_t address, std::uint32_t& out) {
+    if (!read32_impl(address, out)) return access_fault(address, 4, false);
+    return true;
+}
+
+bool Machine::write32(std::uint16_t address, std::uint32_t value) {
+    if (!write32_impl(address, value)) return access_fault(address, 4, true);
+    return true;
+}
+
+bool Machine::read64(std::uint16_t address, std::uint64_t& out) {
+    if (!read64_impl(address, out)) return access_fault(address, 8, false);
+    return true;
+}
+
+bool Machine::write64(std::uint16_t address, std::uint64_t value) {
+    if (!write64_impl(address, value)) return access_fault(address, 8, true);
     return true;
 }
 
 // ---- MMIO --------------------------------------------------------------------------
 
-bool Machine::read_io16(std::uint16_t address, std::uint16_t& out) {
+bool Machine::read_io16_impl(std::uint16_t address, std::uint16_t& out) {
     switch (address) {
     case kConsoleOut:  // write-only
         out = 0;
@@ -214,11 +273,11 @@ bool Machine::read_io16(std::uint16_t address, std::uint16_t& out) {
     case kSystemCycleHigh: out = static_cast<std::uint16_t>((state_.cycles >> 16) & 0xFFFF);
         return true;
     default:
-        return fault_address();
+        return false;
     }
 }
 
-bool Machine::write_io16(std::uint16_t address, std::uint16_t value) {
+bool Machine::write_io16_impl(std::uint16_t address, std::uint16_t value) {
     switch (address) {
     case kConsoleOut:
         console_put(static_cast<char>(value & 0xFF));
@@ -239,29 +298,32 @@ bool Machine::write_io16(std::uint16_t address, std::uint16_t value) {
     case kSystemCycleHigh:
         return true;  // read-only
     default:
-        return fault_address();
+        return false;
     }
 }
 
-bool Machine::read_io8(std::uint16_t address, std::uint8_t& out) {
+
+
+bool Machine::read_io8_impl(std::uint16_t address, std::uint8_t& out) {
     std::uint16_t value = 0;
-    if (!read_io16(static_cast<std::uint16_t>(address & 0xFFFE), value)) return false;
+    if (!read_io16_impl(static_cast<std::uint16_t>(address & 0xFFFE), value)) return false;
     out = (address & 1u) != 0 ? static_cast<std::uint8_t>(value >> 8)
                               : static_cast<std::uint8_t>(value & 0xFF);
     return true;
 }
 
-bool Machine::write_io8(std::uint16_t address, std::uint8_t value) {
+bool Machine::write_io8_impl(std::uint16_t address, std::uint8_t value) {
     const std::uint16_t reg = static_cast<std::uint16_t>(address & 0xFFFE);
     std::uint16_t current = 0;
-    if (!read_io16(reg, current)) return false;
+    if (!read_io16_impl(reg, current)) return false;
     if ((address & 1u) != 0) {
         current = static_cast<std::uint16_t>((current & 0x00FF) | (value << 8));
     } else {
         current = static_cast<std::uint16_t>((current & 0xFF00) | value);
     }
-    return write_io16(reg, current);
+    return write_io16_impl(reg, current);
 }
+
 
 // ---- registers and flags -----------------------------------------------------------
 
@@ -452,6 +514,9 @@ bool Machine::pop_mask(std::uint16_t mask) {
 
 void Machine::raise_trap(TrapCode code, std::uint16_t saved_pc) {
     if (reason_ != StopReason::Running) return;
+    // The first cause wins: a missing vector table turns one fault into a cascade of
+    // fetch faults, and the fetch fault is the symptom, not the reason.
+    record_trap(code, saved_pc, 0, 0, false, false);
     const auto vector_address =
         static_cast<std::uint16_t>(0x0100 + 2 * static_cast<std::uint16_t>(code));
     const auto frame = static_cast<std::uint16_t>(state_.r[15] - 6);
@@ -737,8 +802,12 @@ void Machine::execute_one() {
     std::uint8_t bytes[6] = {};
     Instruction instruction;
     for (std::size_t fetched = 1; fetched <= sizeof bytes; ++fetched) {
-        if (!read8(static_cast<std::uint16_t>(current_pc_ + (fetched - 1)), bytes[fetched - 1])) {
-            return;  // address error raised while fetching
+        if (!read8_impl(static_cast<std::uint16_t>(current_pc_ + (fetched - 1)),
+                        bytes[fetched - 1])) {
+            // An instruction fetch that faults is still an address error, but the
+            // report should say it was a fetch, not a data read.
+            access_fault(current_pc_, 1, false, true);
+            return;
         }
         const DecodeStatus status = decode(bytes, fetched, instruction);
         if (status == DecodeStatus::NeedMoreBytes) continue;
@@ -853,6 +922,7 @@ bool Machine::execute(const Instruction& instruction) {
         state_.r[12] = read_memory_word(frame);
         state_.r[15] = static_cast<std::uint16_t>(frame + 6);
         pc_set_ = true;
+        trap_ = Trap{};  // the handler dealt with it; a later fault is a new report
         return true;
     }
     case Op::Rdcycle:

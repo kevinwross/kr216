@@ -87,6 +87,35 @@ if(KR216_BUILD_GUEST_TESTS)
     set_tests_properties(guest_hello_max_steps_alias PROPERTIES
         DEPENDS guest_hello_unlimited
         PASS_REGULAR_EXPRESSION "Hello, KR216!")
+
+    # The trap report: the failing access (address, width, direction), the labelled
+    # faulting PC, the FP chain, and — when the chain cannot name the caller — the
+    # scan of the words above SP. EXPECT_TRAP entries are substrings of stderr.
+    add_test(NAME guest_trap_report
+        COMMAND ${CMAKE_COMMAND}
+                "-DKRC=${KRG_KRC}"
+                "-DKRLD=${KRG_KRLD}"
+                "-DEMU=$<TARGET_FILE:kr216_emu>"
+                "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+                "-DSOURCE=${CMAKE_SOURCE_DIR}/src216/trap_null.c"
+                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/guest_trap_report"
+                "-DEXPECT_EXIT=4"
+                "-DEXPECT_DISPLAY=before"
+                "-DEXPECT_TRAP=trap 4 (address error) at 0x0000 while reading 2 bytes;pc 0x;boom+0x;main+0x"
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildGuestProgram.cmake)
+    add_test(NAME guest_trap_frameless
+        COMMAND ${CMAKE_COMMAND}
+                "-DKRC=${KRG_KRC}"
+                "-DKRLD=${KRG_KRLD}"
+                "-DEMU=$<TARGET_FILE:kr216_emu>"
+                "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+                "-DSOURCE=${CMAKE_SOURCE_DIR}/src216/trap_frameless.c"
+                "-DEXTRA_SOURCE=${CMAKE_SOURCE_DIR}/src216/trap_frameless.s"
+                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/guest_trap_frameless"
+                "-DEXPECT_EXIT=4"
+                "-DEXPECT_DISPLAY=before"
+                "-DEXPECT_TRAP=trap 4 (address error) at 0x0000 while reading 2 bytes;scan from sp=0x;main+0x;(candidate)"
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildGuestProgram.cmake)
     add_guest_program_test(guest_abi
         "${CMAKE_SOURCE_DIR}/src216/abi.c" 42 "abi ok")
     add_guest_program_test(guest_long_literal

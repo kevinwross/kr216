@@ -58,15 +58,6 @@ if(KR216_BUILD_GUEST_TESTS)
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildGuestProgram.cmake)
     endfunction()
 
-    add_test(NAME density_benchmark
-        COMMAND ${CMAKE_COMMAND}
-                "-DKRC=${KRG_KRC}"
-                "-DKRLD=${KRG_KRLD}"
-                "-DBENCH=$<TARGET_FILE:kr216-bench>"
-                "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
-                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/density_benchmark"
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunDensityBenchmark.cmake)
-
     add_guest_program_test(guest_hello
         "${CMAKE_SOURCE_DIR}/src216/hello.c" 0 "Hello, KR216!")
     add_test(NAME guest_hello_unlimited

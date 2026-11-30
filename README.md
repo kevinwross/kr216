@@ -9,13 +9,14 @@ in [krcompiler](../krcompiler); the debugger is [krdbg](../krdbg).
 
 The machine runs C++ classes, single inheritance and virtual dispatch, `new`/`delete`,
 templates, `double`, RTTI, exceptions with destructor cleanup, and a `std::string`/`std::vector`
-subset. The benchmark corpus measures **2.4286 bytes per static instruction**, below the 2.5
-target.
+subset. The benchmark corpus measures **2.5699 bytes per static instruction** at the compiler's
+default `-O1`, above the 2.5 target, so `density_benchmark` fails; the gap is recorded as
+compiler-side codegen work in the compiler repository.
 
 ## Prerequisites
 
-- Windows: Visual Studio 2022 or later with the x64 C++ workload, CMake 3.31+ and Ninja. The
-  build entry point finds them; it does not require a Developer PowerShell.
+- Windows: Visual Studio 2026 (18) with the x64 C++ workload and CMake 3.31+. `build.cmd` finds
+  them without a Developer PowerShell.
 - Linux: GCC 12+ or Clang 15+, CMake 3.31+ and Ninja. The presets assume they are on `PATH`.
 - Python is not required. The only third-party components are in `krcompiler/third_party`.
 
@@ -47,27 +48,36 @@ cmake --build --preset windows-msvc-debug
 
 ## Build and test
 
+`build.cmd` resolves the Windows toolchain and runs the preset's configure, build and `ctest`.
+The guest rows are opt-in, so on a fresh build directory it runs the **11 host tests** only. To
+run the whole suite, configure once with `-DKR216_BUILD_GUEST_TESTS=ON`; `krc` and `krld` must be
+reachable through `cmake/KrGuest.cmake` (a sibling `../krcompiler` build tree, or `KRG_KRC` and
+`KRG_KRLD`):
+
 ```powershell
-# Windows: doctor, configure, build, ctest
-build.cmd
+# Windows, from a Developer PowerShell (cmake on PATH); build.cmd then reuses this cache:
+cmake --preset windows-msvc-debug -DKR216_BUILD_GUEST_TESTS=ON
+cmake --build --preset windows-msvc-debug
+ctest --preset windows-msvc-debug
 ```
 
 ```sh
 # Linux
-cmake --preset linux-gcc-debug
+cmake --preset linux-gcc-debug -DKR216_BUILD_GUEST_TESTS=ON
 cmake --build --preset linux-gcc-debug
 ctest --preset linux-gcc-debug
 ```
 
-`build.cmd arm64` does the same on the ARM64 machine over SSH. The suite includes the
-instruction/encoding/frame/trap/FP/fuzz tests, guest programs compiled by `krc` and run on the
-emulator, the exception and container fixtures, and the density benchmark. All tests currently
-pass on Windows, WSL and BitWhiz.
+With the guest rows enabled the suite is **58 tests**: the instruction/encoding/frame/trap/FP/fuzz
+suites, guest programs compiled by `krc` and run on the emulator, the exception and container
+programs, and the density benchmark. At `c24c488` the Windows row is **57 of 58**:
+`density_benchmark` fails at 2.5699 bytes per instruction against the 2.5 target. WSL and BitWhiz
+were last run at `92a8716` (58 of 58) and have not been re-run since.
 
 ## Build and run a C++ program
 
 The examples are self-contained. Each script compiles the runtime, compiles the example with
-the kr216 sysroot, links a `.kr216` image and runs it on the emulator:
+the kr216 sysroot, links the image and runs it on the emulator:
 
 ```powershell
 examples\build.cmd virtual.cpp
@@ -119,6 +129,36 @@ From a krdbg build with `-DKRDBG_KR216_ADAPTER=ON`:
 ```sh
 krdbg --kr216 examples/build/example.kr216
 ```
+
+### Emulator options and the trap report
+
+`kr216` runs a `.kr216` image and exits with the guest's status. The options worth
+knowing:
+
+| Option | Effect |
+|---|---|
+| `--max-instructions N` (`--max-steps`) | instruction budget; `0` means no limit |
+| `--input TEXT`, `--console` | debug-serial console input |
+| `--display-input TEXT`, `--display-dump` | scripted display stdio, and the console/screen dump |
+| `--symbols PATH` | function labels from `krc --dump-symbols image` |
+| `--break`, `--watch`, `--watch-page`, `--watch-fp` | the four debugging instruments |
+
+A fault exits 4 and reports the failing access and the stack:
+
+```
+trap 4 (address error) at 0x0000 while reading 2 bytes
+  pc 0x027B  boom+0x0029
+  fp=0xFEE6 sp=0xFEE0 r2=0x0000 r3=0x0000 r4=0x0002 r5=0x0000
+  r6=0x0000 r7=0x0005 r8=0x0000 r9=0x0000
+  stack:
+    #0 0x027B  boom+0x0029
+    #1 0x03CD  main+0x0007
+```
+
+The `pc` line is the instruction that made the access, not the handler the machine
+moved to. The stack walks `[FP]`/`[FP+2]`; when that chain cannot name the caller, the
+report scans the words above the interrupted SP and prints every address that lands
+inside a known function as `(candidate)`.
 
 ## Layout
 

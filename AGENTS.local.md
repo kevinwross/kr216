@@ -61,7 +61,9 @@ change is complete when:
 
 The commands are `build.cmd` (Windows, and a wrapper over the preset only), and the Linux
 preset trio (`cmake --preset linux-gcc-debug`, `cmake --build --preset linux-gcc-debug`,
-`ctest --preset linux-gcc-debug`).
+`ctest --preset linux-gcc-debug`). The guest rows are off by default: add
+`-DKR216_BUILD_GUEST_TESTS=ON` to the configure when the change reaches `src216/`, the runtime
+or the guest tests; without it the suite is 11 host tests, not 62.
 
 ## Platform targets
 
@@ -71,9 +73,9 @@ preset trio (`cmake --preset linux-gcc-debug`, `cmake --build --preset linux-gcc
 <!-- project:targets:start — generated from .dev-template.json targets; edit the Notes column, not the rows -->
 | Target | Architecture | Verified by | Notes (yours — preserved on update) |
 |---|---|---|---|
-| Windows | x64 | this dev machine, MSVC 19.52.37025 | `build.cmd` green at `92a8716`, 58/58 |
-| Linux | x64 | WSL 2 on this dev machine, GCC 15.2.0 | `linux-gcc-debug` green at `92a8716`, 58/58 |
-| Linux (Raspberry Pi) | ARM64 | BitWhiz (Raspberry Pi 5, Debian 13) over SSH, GCC 14.2.0 | `linux-gcc-debug` green at `92a8716`, 58/58 |
+| Windows | x64 | this dev machine, MSVC 19.52.37025 | `build.cmd` at `c24c488`: 57/58 with the guest rows; `density_benchmark` red. See `kr216-impl.md` §9 |
+| Linux | x64 | WSL 2 on this dev machine, GCC 15.2.0 | `linux-gcc-debug` last run at `92a8716`: 58/58; not re-run since |
+| Linux (Raspberry Pi) | ARM64 | BitWhiz (Raspberry Pi 5, Debian 13) over SSH, GCC 14.2.0 | `linux-gcc-debug` last run at `92a8716`: 58/58; not re-run since |
 
 Target-specific notes:
 
@@ -110,20 +112,27 @@ guest binary that quietly contains host code.
 
 ## Environment
 
-**Build entry point.** `build.cmd [preset|arm64]` — runs the doctor, then configure, build and
-`ctest` for the preset; `arm64` does the same on BitWhiz over SSH. On Linux the presets are the
-entry point directly.
+**Readiness.** `.agents/doctor.msvc.ps1` reports `msvc 14.52.37025`, the Windows SDK and
+`cmake 4.3.1-msvc1 (developer environment)`; run it before the first build and when a build
+cannot find its compiler. It is read-only and exits 2 naming a component that is genuinely absent.
 
-**Doctor.** `.agents/doctor.msvc.ps1` — exits 0 on this machine and reports `msvc 14.52.37025`,
-the Windows SDK, and `cmake 4.3.1-msvc1 (developer environment)`. `build.cmd` runs it first.
+**Build entry point.** `build.cmd [preset]` — resolves the toolchain through `vswhere` and
+`vcvars64.bat`, then configures, builds and runs `ctest` for the preset. That resolution is the
+readiness check the entry point performs; the doctor is the diagnostic when it fails. It takes no
+`arm64` argument; ARM64 is the family gate (`../kr232/scripts/check-family.ps1 -Arm64`). On Linux
+the presets are the entry point directly.
 
-**Toolchain.** MSVC 19.52.37025 (Visual Studio 18 Community) at
+**Toolchain.** MSVC 19.52.37029.0 (toolset 14.52.37025, Visual Studio 18 Community) at
 `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\bin\Hostx64\x64\cl.exe`;
 CMake 4.3.1-msvc1 and ctest from that Visual Studio's `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\`.
-Neither is on `PATH`. Found with `vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64`.
+Neither is on `PATH` in an ordinary PowerShell or `cmd`. Developer PowerShell for Visual Studio 18
+puts `cl.exe`, `cmake` and `ctest` on `PATH` and is the preferred shell; `build.cmd` resolves the
+same tools for a plain shell. Found with `vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64`.
 
-**Verified at** `92a8716`: Windows `windows-msvc-debug` → 58/58; WSL `linux-gcc-debug` → 58/58;
-BitWhiz `linux-gcc-debug` → 58/58. The compiler suite is 919/919 on Windows and BitWhiz and 723/723 in WSL at `f5384cf`. krdbg is 109/109 on Windows, WSL and BitWhiz at `bcf76ce`, including the kr216 adapter tests. The `density_benchmark` test measures **2.4286 bytes per static instruction** against the 2.5 target.
+**Verified at** `c24c488` on Windows and `92a8716` on WSL and BitWhiz. The Windows row is 57 of
+58 with the guest rows enabled: `density_benchmark` is red at 2.5699 bytes per static instruction
+against the 2.5 target. The gate record, counts and the remaining red row are in
+`kr216-impl.md` §9; the compiler and krdbg suites are recorded in their own trackers.
 
 **Install (requires approval).** Nothing beyond the doctor on Windows. WSL has no clang, so
 `linux-clang-debug` and `linux-sanitize` are blocked there until it is installed (owner
@@ -144,7 +153,8 @@ mount paths in its debug data and its file timestamps are too coarse for increme
 work, so the mirror is refreshed with the family tool and the gate runs from there:
 
     sh ../krcompiler/scripts/kr-mirror.sh kr216
-    cd ~/mirrors/kr216 && cmake --preset linux-gcc-debug && ctest --preset linux-gcc-debug
+    cd ~/mirrors/kr216 && cmake --preset linux-gcc-debug -DKR216_BUILD_GUEST_TESTS=ON
+    cmake --build --preset linux-gcc-debug && ctest --preset linux-gcc-debug
 
 A gate that supports it does this itself when it is started from a `/mnt/c` path: it
 prints the mirror it used and re-executes there, and `--in-place` opts out for the

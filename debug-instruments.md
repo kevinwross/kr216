@@ -1,10 +1,10 @@
 # Debugging instruments
 
-Four command-line options that turn a run of a VM into a measurement. They were
-written during a hunt for one defect — an immediate shift that selected the wrong
-direction, so every scaled index in every compiled program came out zero — which
-took twenty-five rounds because none of these existed. Each one answers a question
-that reading a listing cannot.
+Four command-line options that turn a run of a VM into a measurement, plus the trap
+report that describes a fault. They were written during a hunt for one defect — an
+immediate shift that selected the wrong direction, so every scaled index in every
+compiled program came out zero — which took twenty-five rounds because none of these
+existed. Each one answers a question that reading a listing cannot.
 
 The options below are implemented in `kr232` (`kr232/src/main.cpp`) and, with
 the same names and output, in `kr32`, `kr16` and `kr216`.
@@ -13,8 +13,8 @@ the same names and output, in `kr32`, `kr16` and `kr216`.
 
 **Question it answers:** *which instruction writes this word?*
 
-Prints a line for every step that changes the 32-bit word at `<address>`, with the
-program counter of the write.
+Prints a line for every step that changes the machine word at `<address>` — 32 bits on
+`kr232` and `kr32`, 16 on `kr16` and `kr216` — with the program counter of the write.
 
 ```sh
 kr232 vm program.kr232 --watch 0x07ffff98
@@ -35,10 +35,10 @@ the shift bug's symptom: a pointer "incrementing by one" between iterations.
 **Question it answers:** *what were the registers and the frame when this
 instruction ran?*
 
-Stops at the instruction whose address matches, prints the argument registers
-(R2–R8), the frame and stack pointers, and the words below the frame pointer, then
-exits. `--break-max` keeps going and repeats the dump for the next `n` hits, which
-turns a call site into a sequence.
+Stops at the instruction whose address matches, prints the registers the porting table below
+lists for that machine, then exits. `kr232` also dumps the words below the frame pointer.
+`--break-max` keeps going and repeats the dump for the next `n` hits, which turns a call site
+into a sequence.
 
 ```sh
 kr232 vm program.kr232 --break 0x1885fc --break-max 30
@@ -47,10 +47,10 @@ break at 0x001885fc: r2=0x07ffff70 r3=0x0000077c … fp=0x07fffff8 sp=0x07fffd54
   …
 ```
 
-**Implementation.** Before each step, compare `machine.pc()` with the address. The
-frame dump reads the eight words below `machine.reg(13)` through the ordinary
-memory API; an address register dump (`[r8-8] … [r8+16]`) is equally useful and is
-what a later revision printed.
+**Implementation.** Before each step, compare `machine.pc()` with the address. On `kr232` the
+frame dump reads the eight words below `machine.reg(13)` through the ordinary memory API; an
+address register dump (`[r8-8] … [r8+16]`) is equally useful and is what a later revision
+printed.
 
 **The defect class.** Wrong arguments at a call boundary: a caller passing garbage,
 a callee reading the wrong slot, a register clobbered between two functions.
@@ -72,10 +72,10 @@ page 0x07ffff70 at pc=0x00166bb0: 0x00000001 -> 0x00000002   ← loop counter
 page 0x07ffff98 at pc=0x00166b41: 0x07ffffe0 -> 0x07ffffe1   ← the bug
 ```
 
-**Implementation.** Snapshot the 1024 words of the page before the first step, then
-after every step compare word by word and print the differences, updating the
-snapshot. It costs 1024 reads per instruction, which is affordable for runs of tens
-of thousands of steps and is the reason it is not the default.
+**Implementation.** Snapshot the page before the first step, then after every step compare it
+byte by byte and print the differences, updating the snapshot. It costs one read per byte of the
+page per instruction — 1024 words on `kr232`, 4096 bytes on `kr216` — which is affordable for
+runs of tens of thousands of steps and is the reason it is not the default.
 
 **The defect class.** An unknown writer in a known region. It answers "what is
 touching this frame at all" when `--watch` needs an address you do not yet have,
@@ -101,6 +101,46 @@ the hunt I concluded from arithmetic that the frame pointer must be drifting; on
 run of `--watch-fp` showed exactly one change — the function's `enter` — and killed
 the hypothesis in a single line. A cheap test that can only confirm or refute one
 claim is worth more than another afternoon of reading, because it ends the claim.
+
+## The trap report (`--symbols`)
+
+**Question it answers:** *what failed, at which address, from which instruction, and
+who called it?*
+
+A fault used to print one line, `kr216: faulted with no room for a trap frame`, which
+named neither the access nor the code — and, when the vector table was empty, blamed
+the frame allocation that the original fault caused. The machine now keeps the first
+trap (vector, faulting PC, access address, width, direction, fetch) and the report
+prints it:
+
+```sh
+kr216 program.kr216 --symbols program.sym --display-dump
+trap 4 (address error) at 0x0000 while reading 2 bytes
+  pc 0x027B  boom+0x0029
+  fp=0xFEE6 sp=0xFEE0 r2=0x0000 r3=0x0000 r4=0x0002 r5=0x0000
+  r6=0x0000 r7=0x0005 r8=0x0000 r9=0x0000
+  stack:
+    #0 0x027B  boom+0x0029
+    #1 0x03CD  main+0x0007
+```
+
+- The first line names the vector, the address the access failed on, its width and
+  direction (or that it was a fetch). It is recorded at the failed access, not
+  reconstructed after the trap.
+- The `pc` line is the faulting instruction. `--symbols` takes the listing
+  `krc --dump-symbols image` writes; the emulator reads its
+  `function NAME 0xSTART-0xEND` lines and does not parse KDBG itself.
+- The stack walks `R13`: `ENTER` stores the caller's FP at `[FP]` and `CALL` left the
+  return address at `[FP+2]` (kr216-isa.md section 10.7). The walk is bounded to 16
+  frames, needs an even, in-range, strictly rising FP, and prints
+  `(unwindable at 0x…)` rather than looping.
+- When the chain yields fewer than two frames — a hand-written helper without a
+  frame, or a zeroed FP — the top 256 bytes above the interrupted SP are scanned and
+  each word that falls inside a known function is printed as `(candidate)`. A local
+  can hold a code address too, which is why a candidate is kept separate from `#n`.
+- Traps are resumable in this architecture: a nonzero vector word enters a handler and
+  `IRET` clears the record, so the report appears only when the machine stops
+  (`Faulted`). The `--display-dump` screen is printed on that path too.
 
 ## How to use them together
 
@@ -165,6 +205,6 @@ statement about the machine, not a failure of the instrument.
   `0xFEC2` (`0x035E` stored by pc `0x0237`), a page log of the stack stores, and a
   frame-register change (`0x0000` to `0xFEEE` at the function entry).
 
-One cosmetic difference is worth knowing: kr216's emulator prints its budget or
-halt message after a breakpoint stops the run, because the stop is taken inside the
-step loop and the message is emitted afterwards. The break output is correct.
+One cosmetic difference is worth knowing: when `--break` stops kr216's run, the emulator still
+prints its instruction-budget message and returns 3, because the stop is taken inside the step
+loop; the break output itself is correct.

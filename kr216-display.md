@@ -345,8 +345,8 @@ Options:
 
 | Option | Effect |
 |---|---|
-| `--display[=MODE]` | present the text display; `MODE` is `auto` (the compiled backend: Win32 on Windows, SDL2 on Linux), `window` (require a platform window) or `headless`/`null` (the null backend, no window). Off by default, so a command line without it is unchanged; a bare `--display` is `auto`. The bare spelling is the VM's compatibility expansion of the surface option, which otherwise takes `--display=MODE` |
-| `--screenshot PATH` | after the run, write the last presented image as a binary P6 PPM; implies `--display=headless` when `--display` is not given |
+| `--display[=MODE]` | present the text display; `MODE` is `auto` (the compiled backend: Win32 on Windows, SDL2 on Linux), `window` (require a platform window) or `headless`/`null` (the null backend, no window). `window` is the default; a bare `--display` is `auto`. The bare spelling is the VM's compatibility expansion of the surface option, which otherwise takes `--display=MODE` |
+| `--screenshot PATH` | after the run, write the last presented image as a binary P6 PPM; with no `--display` it stays headless and opens no window |
 | `--display-input TEXT` / `--display-inputfile PATH` | queues text for the display line editor, one line at a time, and closes the input source when it is exhausted, so a `getchar` loop reaches EOF |
 | `--kr216.display-dump` (`--display-dump`) | after the run, prints `console:` (the debug serial bytes) and `display:` (the screen rows as text) |
 
@@ -354,6 +354,14 @@ The parenthesized spellings are the pre-surface-1 aliases: they still work and p
 deprecation warning on stderr, which `--quiet` suppresses. `--display-dump` and
 `--dump-disassembly` are the only names this VM deprecated into its own namespace; the other
 display names were introduced by surface 1 and have no alias.
+
+Display is on by default: a run with neither `--display` nor `--screenshot` presents in the
+platform window, and the instruction budget defaults to `0` (no limit). A window backend that
+cannot open is the named host error — 125 under `--exit-policy family`, the VM's own
+host-error status under `legacy` — and never a silent fallback to headless. Automated callers
+pass `--display=null` explicitly and an explicit `--max-steps` bound; omitting either option is
+neither headless nor bounded. `--screenshot` without `--display` is the no-option form that
+stays headless and writes the image without opening a window.
 
 A windowed run forwards the presenter's neutral events into the device: printable input and the
 editor keys (Backspace, Tab, Enter, Escape, Left, Right) call `push_text`/`push_key` exactly as
@@ -370,12 +378,16 @@ kr216: display: <backend> backend <W>x<H>, <n> present(s), presentation hash <FN
 ```
 
 The hash and the PPM are deterministic and host-independent (compiled glyph data, integer
-drawing); the committed golden is `tests/fixtures/presenter/hello-golden.ppm`. `--display=null`
-leaves the run's stdout byte-identical to a `--display-dump` run without it.
+drawing); the committed golden is `tests/fixtures/presenter/hello-golden.ppm`. Presentation
+changes nothing a script reads: the display diagnostic goes to stderr, so a headless
+`--display-dump` run prints the same stdout whichever presenter backend rendered it.
 
-A build configured with `-DKR216_DISPLAY=OFF` links no presenter; the display options then fail
-with a diagnostic instead of being silently ignored. That is the headless build path for a host
-that cannot provision the SDL2 the installed Linux presenter package requires.
+A build configured with `-DKR216_DISPLAY=OFF` links no presenter. An explicit
+`--display=null`/`headless` selects the null backend and runs without a window; the default
+window, `--display=auto`/`window` and `--screenshot` need the presenter and fail with a
+diagnostic instead of being silently ignored. That build is the headless path for a host that
+cannot provision the SDL2 the installed Linux presenter package requires, so its callers pass
+`--display=null` like every other build's automated callers.
 
 The interactive surface of the debugger remains the DISPLAY view (phase 2), which reads the same
 `TextDisplay`.
@@ -444,12 +456,15 @@ bytes.
   headlessly: the `TextDisplay` renders at 640x480, an unchanged screen presents once and hashes
   identically in a second session, a changed cell repaints, and text, the editor keys and a click
   reach the device's line editor, key queue and click queue.
-- The display CLI rows run headless over the image `guest_hello` builds:
-  `display_null_matches_dump` checks a `--display=null` run's stdout equals the plain
-  `--display-dump` run's, `display_screenshot_golden` compares the PPM with
-  `tests/fixtures/presenter/hello-golden.ppm` byte for byte, and `display_presentation_hash` pins
-  the final presentation hash. `display_invalid_mode` pins the status-2 diagnostic of an unknown
-  `--display` value.
+- The display CLI rows run headless over the image `guest_hello` builds.
+  `display_null_matches_dump` checks that a `--screenshot` run with no `--display` (the headless
+  no-option form) prints the same stdout as an explicit `--display=null` run,
+  `display_screenshot_golden` compares the PPM written by that no-`--display` run with
+  `tests/fixtures/presenter/hello-golden.ppm` byte for byte, and `display_presentation_hash`
+  pins the final presentation hash under `--display=null`. `display_invalid_mode` pins the
+  status-2 diagnostic of an unknown `--display` value. Every scripted row that runs the guest
+  passes `--display=null` and an explicit `--max-steps` bound, because both defaults are the
+  interactive ones.
 - The guest rows are opt-in: `-DKR216_BUILD_GUEST_TESTS=ON`.
 - `..\krcompiler`'s `krc_kr216_display_link` compiles the runtime and a fixture that calls
   every wrapper and references `getchar`/`rand`/`srand`, links the image and checks that the
@@ -478,3 +493,4 @@ bytes.
 | 0.3 | 2026-11-27 | Display ABI version 2: `DISPLAY_END_OF_INPUT` (-4) and the host input-close rule (§5.1). stdio (putchar/puts/printf/getchar/getc) is defined on the display and the console becomes the debug serial port; the runtime gains `getchar`/`getc`, `rand`/`srand` and `__krc_debug_write`, and the emulator gains `--display-input`/`--display-dump`. |
 | 0.4 | 2026-12-01 | The emulator renders the display through the shared `krc::presenter` package: `--display`, `--screenshot`, forwarded window input, the presentation-hash diagnostic and the `-DKR216_DISPLAY=OFF` headless build path (§7). The device model and the guest ABI are unchanged. |
 | 0.5 | 2026-12-01 | The emulator adopts the family's `krvm surface 1` CLI (ADR 0074) through the installed `krc-vmcli` package: `--display`, `--screenshot` and the input options are the shared canonical spellings, the bare `--display` stays as this VM's compatibility expansion of the auto mode, and `--display-dump`/`--dump-disassembly` become deprecated aliases of the namespaced names that warn once and are suppressed by `--quiet` (§7). |
+| 0.6 | 2026-12-01 | The displayed defaults become the family's 2026-12-01 decision (ADR 0074 implementation decision 11): a run with no `--display` presents the platform window, `--screenshot` without `--display` stays headless, and `--max-steps` `0` (no limit) is the default. Every scripted row passes `--display=null` and an explicit budget, and a build without the presenter accepts `--display=null` while the default window is its named host error (§7, §9). |

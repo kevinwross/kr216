@@ -55,7 +55,8 @@ reachable through `cmake/KrGuest.cmake` (a sibling `../krcompiler` build tree, o
 `KRG_KRLD`). The display and CLI rows need the installed `krc-presenter`, `krc-display` and
 `krc-vmcli` packages from one prefix (the same export set); configure with
 `-DCMAKE_PREFIX_PATH=<prefix>`, and `-DKR216_DISPLAY=OFF` builds the emulator without the
-presenter as a documented headless build path:
+presenter as a documented headless build path (its runs pass `--display=null`, because the
+surface default window needs the presenter):
 
 ```powershell
 # Windows, from a Developer PowerShell (cmake on PATH); build.cmd then reuses this cache:
@@ -78,7 +79,8 @@ emulator, the exception and container programs, and the display rows.
 ## Build and run a C++ program
 
 The examples are self-contained. Each script compiles the runtime, compiles the example with
-the kr216 sysroot, links the image and runs it on the emulator:
+the kr216 sysroot, links the image and runs it on the emulator, which presents the program's
+text display in a platform window.
 
 ```powershell
 examples\build.cmd virtual.cpp
@@ -142,10 +144,10 @@ work and print one warning, which `--quiet` suppresses:
 
 | Option | Effect |
 |---|---|
-| `--max-steps N` (`--max-instructions`) | instruction budget; `0` means no limit |
+| `--max-steps N` (`--max-instructions`) | instruction budget; `0` (the default) means no limit |
 | `--console`, `--console-input TEXT` (`--input`), `--console-inputfile PATH` (`--inputfile`) | debug-serial console |
-| `--display[=auto\|window\|headless\|null]` | render the text display in a window; `headless`/`null` is the null backend, `auto` the compiled one; off by default |
-| `--screenshot PATH` | write the last presented screen as a binary P6 PPM; headless unless `--display` says otherwise |
+| `--display[=auto\|window\|headless\|null]` | present the text display; `window` (the default) requires the platform window, `auto` is the compiled backend, `headless`/`null` is the null backend |
+| `--screenshot PATH` | write the last presented screen as a binary P6 PPM; without `--display` it stays headless |
 | `--display-input TEXT`, `--display-inputfile PATH` | scripted display line-editor input |
 | `--kr216.display-dump` (`--display-dump`) | print the console bytes and the screen after the run |
 | `--kr216.dump-disassembly` (`--dump-disassembly`) | print the executable sections' instructions first |
@@ -160,10 +162,21 @@ the instruction budget, 4 for an unhandled trap, 2 for a usage or host error, an
 status verbatim. `--exit-policy family` maps a host-caused stop to 124 (budget), 125 (host error
 or usage) and 126 (trap), and still passes the guest's status through.
 
+The budget is unlimited by default: a run with no `--max-steps` executes until the guest exits or
+stops for another reason. A caller that needs an execution bound passes one.
+
+Display is on by default: a run with no `--display` and no `--screenshot` presents the text
+display in a platform window (Win32 on Windows, SDL2 on Linux), and a window that cannot open is
+a host error. `--display=null` (or `headless`) selects the null backend, and `--screenshot`
+without `--display` writes the last image without opening a window. Automated callers pass
+`--display=null` explicitly and a `--max-steps` bound; omitting the options is not headless and
+not bounded.
+
 A windowed run forwards typed text, the editor keys and mouse clicks to the display device, and
 prints the backend and the deterministic presentation hash to stderr when it ends. The whole
 display path is headless-capable: `--display=null` and `--screenshot` open no window, and a build
-configured with `-DKR216_DISPLAY=OFF` links no presenter at all.
+configured with `-DKR216_DISPLAY=OFF` links no presenter at all, so its headless callers pass
+`--display=null` as on every other build.
 
 A fault reports the failing access and the stack and exits 4 (126 under
 `--exit-policy family`):

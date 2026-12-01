@@ -5,12 +5,17 @@
 #         -P CheckDisplayCli.cmake
 #
 # Modes:
-#   equal-dump  --display=null must leave stdout byte-identical to the plain --display-dump run
-#               (the presenter renders the same device; it must not change what a script reads).
-#   screenshot  --display=null --screenshot must write the committed PPM byte for byte.
+#   equal-dump  a --screenshot run with no --display (headless by contract) must leave stdout
+#               byte-identical to an explicit --display=null --display-dump run, and report a
+#               presentation hash.
+#   screenshot  --screenshot with no --display must stay headless and write the committed PPM
+#               byte for byte.
 #   hash        --display=null must report the expected presentation hash on stderr.
 #   invalid     --display with an unknown value must fail with the documented diagnostic and
 #               exit status 2, not fall back to a default.
+#
+# Every run that executes the guest passes --max-steps: the surface default is no limit, and a
+# window-close or a hang would otherwise replace the assertion with an unbounded run.
 #
 # The presenter's null backend is used throughout: the image is host-independent (compiled glyph
 # data, integer drawing), so a mismatch is a real change to the renderer or the pinned image.
@@ -48,35 +53,42 @@ endfunction()
 
 if(MODE STREQUAL "equal-dump")
     require_image()
-    run_emulator(plain_output plain_error plain_result --display-dump "${IMAGE}")
-    if(NOT plain_result EQUAL 0)
-        message(FATAL_ERROR
-            "the --display-dump run failed (${plain_result}):\n${plain_output}${plain_error}")
-    endif()
-    run_emulator(null_output null_error null_result --display=null --display-dump "${IMAGE}")
+    run_emulator(null_output null_error null_result
+                 --display=null --max-steps 1000000 --display-dump "${IMAGE}")
     if(NOT null_result EQUAL 0)
         message(FATAL_ERROR
             "the --display=null run failed (${null_result}):\n${null_output}${null_error}")
     endif()
-    if(NOT plain_output STREQUAL null_output)
+    # No --display: --screenshot alone selects the headless backend by contract, so this run
+    # opens no window and must print exactly what the explicit null run prints.
+    run_emulator(shot_output shot_error shot_result
+                 --screenshot "${WORK}/equal-dump.ppm" --max-steps 1000000
+                 --display-dump "${IMAGE}")
+    if(NOT shot_result EQUAL 0)
         message(FATAL_ERROR
-            "--display=null changed the run's stdout.\n"
-            "plain --display-dump:\n${plain_output}\n"
-            "--display=null --display-dump:\n${null_output}\n")
+            "the --screenshot run (no --display) failed (${shot_result}):\n"
+            "${shot_output}${shot_error}")
     endif()
-    if(NOT null_error MATCHES "presentation hash [1-9][0-9]*")
+    if(NOT null_output STREQUAL shot_output)
         message(FATAL_ERROR
-            "the --display=null run reported no presentation hash:\n${null_error}")
+            "--screenshot without --display changed the run's stdout.\n"
+            "--display=null --display-dump:\n${null_output}\n"
+            "--screenshot ... --display-dump:\n${shot_output}\n")
     endif()
-    message(STATUS "CheckDisplayCli: --display=null stdout equals --display-dump")
+    if(NOT shot_error MATCHES "presentation hash [1-9][0-9]*")
+        message(FATAL_ERROR
+            "the --screenshot run reported no presentation hash:\n${shot_error}")
+    endif()
+    message(STATUS "CheckDisplayCli: --screenshot without --display is headless and matches the null run")
 elseif(MODE STREQUAL "screenshot")
     require_image()
     if(NOT DEFINED EXPECT_GOLDEN OR NOT EXISTS "${EXPECT_GOLDEN}")
         message(FATAL_ERROR "CheckDisplayCli: screenshot needs a committed EXPECT_GOLDEN")
     endif()
     set(output "${WORK}/screenshot.ppm")
+    # No --display: the no-option form must stay headless and write the last image.
     run_emulator(output_text error_text result
-                 --display=null --screenshot "${output}" "${IMAGE}")
+                 --screenshot "${output}" --max-steps 1000000 "${IMAGE}")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "the screenshot run failed (${result}):\n${output_text}${error_text}")
     endif()
@@ -107,7 +119,8 @@ elseif(MODE STREQUAL "hash")
     if(NOT DEFINED EXPECT_HASH OR EXPECT_HASH STREQUAL "")
         message(FATAL_ERROR "CheckDisplayCli: hash needs an EXPECT_HASH")
     endif()
-    run_emulator(output_text error_text result --display=null "${IMAGE}")
+    run_emulator(output_text error_text result
+                 --display=null --max-steps 1000000 "${IMAGE}")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "the hash run failed (${result}):\n${output_text}${error_text}")
     endif()

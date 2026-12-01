@@ -88,7 +88,12 @@ endif()
 
 # The `|` separator keeps newlines out of the test command line: a scripted line becomes a
 # newline in a file the emulator reads, and a trailing `|` supplies the final newline.
-set(run_arguments --max-instructions ${MAX_INSTRUCTIONS})
+# Every scripted row is headless and bounded. The emulator's surface default presents a
+# window and runs with no instruction limit, so this caller opts out of both: --display=null
+# selects the null presenter and --max-steps 1000000 (the default here) bounds the run. A row
+# that deliberately exercises the unlimited spelling passes MAX_INSTRUCTIONS=0; it is the only
+# shape that relies on the no-limit default, and it says so in its own test registration.
+set(run_arguments --max-steps ${MAX_INSTRUCTIONS} --display=null)
 if(DEFINED DISPLAY_INPUT AND NOT DISPLAY_INPUT STREQUAL "")
     string(REPLACE "|" "\n" display_input "${DISPLAY_INPUT}")
     file(WRITE "${WORK}/display-input.txt" "${display_input}")

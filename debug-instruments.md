@@ -114,7 +114,7 @@ trap (vector, faulting PC, access address, width, direction, fetch) and the repo
 prints it:
 
 ```sh
-kr216 vm program.kr216 --symbols program.sym --kr216.display-dump
+kr216 vm program.kr216 --symbols program.sym --kr216.display-dump --display=null
 trap 4 (address error) at 0x0000 while reading 2 bytes
   pc 0x027B  boom+0x0029
   fp=0xFEE6 sp=0xFEE0 r2=0x0000 r3=0x0000 r4=0x0002 r5=0x0000
@@ -205,6 +205,7 @@ statement about the machine, not a failure of the instrument.
   `0xFEC2` (`0x035E` stored by pc `0x0237`), a page log of the stack stores, and a
   frame-register change (`0x0000` to `0xFEEE` at the function entry).
 
-One cosmetic difference is worth knowing: when `--break` stops kr216's run, the emulator still
-prints its instruction-budget message and returns 3, because the stop is taken inside the step
-loop; the break output itself is correct.
+One cosmetic difference is worth knowing: when `--break` stops kr216's run, the stop is taken
+inside the step loop and still maps through the budget status (3 under `legacy`), not a clean
+halt; with `--max-steps` set the emulator also prints the budget message, and with the default
+no limit it prints nothing. The break output itself is correct.

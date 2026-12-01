@@ -80,23 +80,22 @@ void print_schema() {
     std::fwrite(schema.data(), 1, schema.size(), stdout);
 }
 
-// The emulator's --display mode. Off is the default: no presenter is created, no window opens
-// and every existing command behaves exactly as it did before the option existed. The family
-// parser validates the word against the shared display enum, so every value it hands here is
-// one of the four.
-enum class DisplayMode : std::uint8_t { Off = 0, Auto = 1, Window = 2, Headless = 3 };
+// The emulator's --display mode. The surface default is Window: a run with no --display and no
+// --screenshot presents in the platform window (Win32 on Windows, SDL2 on Linux), and an
+// automated caller that must not open one passes --display=null explicitly (docs/vm-cli.md,
+// "Display presentation"). The family parser validates the word against the shared display
+// enum, so every value it hands here is one of the four.
+enum class DisplayMode : std::uint8_t { Auto = 0, Window = 1, Headless = 2 };
 
 DisplayMode display_mode_for(std::string_view value) {
     if (value == "auto") {
         return DisplayMode::Auto;
     }
-    if (value == "window") {
-        return DisplayMode::Window;
-    }
     if (value == "headless" || value == "null") {
         return DisplayMode::Headless;
     }
-    return DisplayMode::Off;
+    // "window" and the surface default; the parser rejects every other word.
+    return DisplayMode::Window;
 }
 
 // A function range from a `krc --dump-symbols` listing:
@@ -258,15 +257,19 @@ int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& poli
         return status(StopKind::HostError);
     };
 
-    std::size_t budget = 10'000'000;
+    // 0 is the family's "no limit" spelling and the surface-1 default, so a plain run executes
+    // until the guest exits or stops for another reason. An automated caller that needs a bound
+    // passes --max-steps explicitly.
+    std::size_t budget = 0;
     std::string input;
     bool console = false;
     bool stdin_fallback = false;
     bool display_dump = false;
-    // --display is off by default; --screenshot implies the headless backend when --display is
-    // not given, because a screenshot needs a presented image and no window needs to open.
-    bool display_requested = false;
-    DisplayMode display_mode = DisplayMode::Off;
+    // The surface default is the platform window. --screenshot without --display keeps the
+    // headless backend, because a screenshot needs a presented image and no window needs to
+    // open; --display=null/headless selects the null backend explicitly.
+    bool display_given = false;
+    DisplayMode display_mode = DisplayMode::Window;
     bool screenshot_given = false;
     std::string screenshot_path;
     bool display_input_given = false;
@@ -323,7 +326,7 @@ int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& poli
                                  std::istreambuf_iterator<char>());
             display_input_given = true;
         } else if (option.name == "--display") {
-            display_requested = true;
+            display_given = true;
             display_mode = display_mode_for(option.value);
         } else if (option.name == "--screenshot") {
             screenshot_given = true;
@@ -357,14 +360,11 @@ int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& poli
         }
     }
 
-#if !defined(KR216_HAS_PRESENTER)
-    // The option exists in this build's help because the contract is the same everywhere; the
-    // build that cannot honour it says so instead of silently running headless.
-    if (display_requested || screenshot_given) {
-        return host_error(
-            "kr216: display support is not built (configure with -DKR216_DISPLAY=ON)");
-    }
-#endif
+    // The resolved presentation request: an explicit --display wins, --screenshot without
+    // --display keeps the headless backend, and the surface default is the platform window.
+    const DisplayMode requested_display =
+        display_given ? display_mode
+                      : (screenshot_given ? DisplayMode::Headless : DisplayMode::Window);
 
     std::vector<FunctionSymbol> symbols;
     if (!symbols_path.empty() && !load_symbols(symbols_path.c_str(), symbols)) {
@@ -392,6 +392,17 @@ int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& poli
     if (!kr216::load(image, bytes.data(), machine, error)) {
         return host_error("kr216: " + error);
     }
+
+#if !defined(KR216_HAS_PRESENTER)
+    // This build carries no presenter. An explicit headless request needs no session, so it
+    // runs as it always has; the default window, --display=auto/window and --screenshot need
+    // the presenter and are the named host error instead of a silent headless run. The check
+    // comes after the load so an unreadable image or symbol listing keeps its own host error.
+    if (screenshot_given || requested_display != DisplayMode::Headless) {
+        return host_error(
+            "kr216: display support is not built (configure with -DKR216_DISPLAY=ON)");
+    }
+#endif
     machine.set_console_input(input);
     if (console || stdin_fallback) {
         // A line is read only when the guest has consumed everything queued, so
@@ -462,23 +473,23 @@ int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& poli
         }
     }
 
-    // The presenter is created before the machine runs, so a --display=window run opens its
-    // window with the machine ready and --screenshot can present the final screen even when no
-    // --display was given (headless). The backend is resolved here: auto selects the compiled
-    // one, window refuses a build with no platform window, null is always available.
+    // The presenter is created before the machine runs, so a run with no display option opens
+    // its platform window with the machine ready, and --screenshot can present the final screen
+    // even when no --display was given (headless). The backend is resolved here: auto selects
+    // the compiled one, window refuses a build with no platform window, null is always
+    // available.
 #if defined(KR216_HAS_PRESENTER)
     std::unique_ptr<kr216::DisplaySession> display_session;
-    if (display_requested || screenshot_given) {
-        const DisplayMode mode = display_requested ? display_mode : DisplayMode::Off;
+    {
         krc::presenter::Backend backend = krc::presenter::Backend::Null;
-        if (mode == DisplayMode::Auto) {
+        if (requested_display == DisplayMode::Auto) {
             backend = krc::presenter::Backend::Auto;
-        } else if (mode == DisplayMode::Window) {
+        } else if (requested_display == DisplayMode::Window) {
             backend = krc::presenter::compiled_backend();
             if (backend == krc::presenter::Backend::Null) {
                 return host_error(
-                    "kr216: --display=window: this build has no window backend "
-                    "(only the null backend is compiled)");
+                    "kr216: cannot present the display window: this build has no window "
+                    "backend (only the null backend is compiled)");
             }
         }
         try {
@@ -499,9 +510,10 @@ int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& poli
     // With an instrument asked for, the single run() call becomes a step loop:
     // each instrument has to sample before and after one instruction, which run()
     // does not offer.
-    // Zero is the family's "no limit" spelling. The core's run() takes a hard
-    // count, so an unlimited run gets the largest representable budget; no
-    // practical run reaches it, and every instrumented loop uses the same value.
+    // Zero is the family's no-limit spelling and the surface default. The core's
+    // run() takes a hard count, so an unlimited run gets the largest representable
+    // budget; no practical run reaches it, and the step loops stop on halt, trap,
+    // window close or host error the same way the counted ones do.
     const bool unlimited = budget == 0;
     const std::size_t run_budget =
         unlimited ? std::numeric_limits<std::size_t>::max() : budget;

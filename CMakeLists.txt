@@ -19,10 +19,11 @@ enable_testing()
 #
 # The emulator's window and headless presentation come from krc::presenter, a sibling of
 # krc-display (ADR 0074). It is a front-end dependency: the emulator tool links it, the
-# machine core does not. The null backend is always compiled, so --display=null, --screenshot
-# and every test row run without an OS window; a source build with -DKR216_DISPLAY=OFF links
-# no presenter at all and is the headless path for a host that cannot provision the Linux
-# package's required SDL2.
+# machine core does not. The surface default presents the platform window, so an automated
+# caller that must not open one passes --display=null explicitly (the null backend is always
+# compiled), and --screenshot without --display is the other headless form. A source build with
+# -DKR216_DISPLAY=OFF links no presenter at all and is the headless path for a host that cannot
+# provision the Linux package's required SDL2; its callers pass --display=null as well.
 option(KR216_DISPLAY "Build the emulator's presenter-backed display window (krc-presenter)" ON)
 if(KR216_DISPLAY)
     # krc-display and krc-presenter are two package configs over one install's export set:

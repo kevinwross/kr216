@@ -64,9 +64,12 @@ preset trio (`cmake --preset linux-gcc-debug`, `cmake --build --preset linux-gcc
 `ctest --preset linux-gcc-debug`). The guest rows are off by default: add
 `-DKR216_BUILD_GUEST_TESTS=ON` to the configure when the change reaches `src216/`, the runtime
 or the guest tests; without it the suite is 27 host tests, not 85. The presenter-backed display is
-on by default (`KR216_DISPLAY=ON`, the shared `krc-presenter` package); `-DKR216_DISPLAY=OFF`
-links no presenter, registers none of the display rows and is the headless build path for a host
-that cannot provision the Linux package's SDL2. The emulator's CLI is the family's
+on by default (`KR216_DISPLAY=ON`, the shared `krc-presenter` package). A run with no `--display`
+presents the platform window and the instruction budget defaults to no limit, so a scripted row
+passes `--display=null` and an explicit `--max-steps`; `--screenshot` without `--display` is the
+other headless form. `-DKR216_DISPLAY=OFF` links no presenter, registers none of the display rows
+and is the headless build path for a host that cannot provision the Linux package's SDL2; its
+callers pass `--display=null` as well. The emulator's CLI is the family's
 `krvm surface 1` surface, parsed through the installed header-only `krc-vmcli` package, and its
 `--dump-schema` row needs the golden and JSON schema in `../krcompiler` plus Node for the
 validation row; configure with `-DCMAKE_PREFIX_PATH=<prefix>` so `krc-display`, `krc-presenter`
@@ -80,8 +83,8 @@ and `krc-vmcli` all come from one install.
 <!-- project:targets:start — generated from .dev-template.json targets; edit the Notes column, not the rows -->
 | Target | Architecture | Verified by | Notes (yours — preserved on update) |
 |---|---|---|---|
-| Windows | x64 | this dev machine, MSVC 19.52.37025 | `scripts/gate-windows.ps1` at `4e442b7` + working tree: `windows-msvc-debug` **85/85** with the guest rows; the host-only configure registers 27. See `kr216-impl.md` §7/§9 |
-| Linux | x64 | WSL 2 on this dev machine, GCC 15.2.0 | `linux-gcc-debug` at `4e442b7` + working tree: **85/85** from the ext4 mirror, SDL2-backed presenter linked |
+| Windows | x64 | this dev machine, MSVC 19.52.37025 | `scripts/gate-windows.ps1` at `9062f61` + working tree: `windows-msvc-debug` **85/85** with the guest rows and **79/79** with `-DKR216_DISPLAY=OFF`; the host-only configure registers 27. See `kr216-impl.md` §7/§9 |
+| Linux | x64 | WSL 2 on this dev machine, GCC 15.2.0 | `linux-gcc-debug` at `9062f61` + working tree: **85/85** from the ext4 mirror, SDL2-backed presenter linked |
 | Linux (Raspberry Pi) | ARM64 | BitWhiz (Raspberry Pi 5, Debian 13) over SSH, GCC 14.2.0 | Not re-run since the 2026-12-01 suspension; the last verified row (`92a8716`, 58/58) is stale |
 
 Target-specific notes:
@@ -136,11 +139,12 @@ Neither is on `PATH` in an ordinary PowerShell or `cmd`. Developer PowerShell fo
 puts `cl.exe`, `cmake` and `ctest` on `PATH` and is the preferred shell; `build.cmd` resolves the
 same tools for a plain shell. Found with `vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64`.
 
-**Verified at** `4e442b7` + working tree on Windows and on WSL: `windows-msvc-debug` and
-`linux-gcc-debug` are both **85 of 85** with the guest rows enabled, and the host-only configure
-registers 27. ARM64 has not been re-run since `92a8716`, so that row is stale under the
-suspension. The gate record and counts are in `kr216-impl.md` §7/§9; the compiler and krdbg
-suites are recorded in their own trackers.
+**Verified at** `9062f61` + working tree on Windows and on WSL: `windows-msvc-debug` and
+`linux-gcc-debug` are both **85 of 85** with the guest rows enabled, the Windows row is also
+**79 of 79** with `-DKR216_DISPLAY=OFF`, and the host-only configure registers 27. ARM64 has not
+been re-run since `92a8716`, so that row is stale under the suspension. The gate record and
+counts are in `kr216-impl.md` §7/§9; the compiler and krdbg suites are recorded in their own
+trackers.
 
 **Install (requires approval).** Nothing beyond the doctor on Windows. WSL has no clang, so
 `linux-clang-debug` and `linux-sanitize` are blocked there until it is installed (owner

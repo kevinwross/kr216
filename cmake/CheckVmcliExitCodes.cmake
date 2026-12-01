@@ -16,18 +16,21 @@ foreach(required VM HELLO TRAP ABI)
 endforeach()
 
 set(cases
+    # Every row runs headless (the surface default presents a window). The budget rows pass the
+    # bound they test; every other guest run passes an explicit generous budget so a regression
+    # that stops halting fails at a bound rather than running forever.
     # Budget exhausted: legacy 3, family 124.
-    "<HELLO>|--max-steps|1@3@@instruction budget exhausted"
-    "<HELLO>|--max-steps|1|--exit-policy|family@124@@instruction budget exhausted"
+    "<HELLO>|--display=null|--max-steps|1@3@@instruction budget exhausted"
+    "<HELLO>|--display=null|--max-steps|1|--exit-policy|family@124@@instruction budget exhausted"
     # An unhandled trap: legacy 4, family 126.
-    "<TRAP>@4@@trap 4 (address error)"
-    "<TRAP>|--exit-policy|family@126@@trap 4 (address error)"
+    "<TRAP>|--display=null|--max-steps|1000000@4@@trap 4 (address error)"
+    "<TRAP>|--display=null|--max-steps|1000000|--exit-policy|family@126@@trap 4 (address error)"
     # A clean halt (the guest's own exit 0) is 0 under both policies.
-    "<HELLO>|--kr216.display-dump@0@Hello, KR216!@"
-    "<HELLO>|--kr216.display-dump|--exit-policy|family@0@Hello, KR216!@"
+    "<HELLO>|--display=null|--max-steps|1000000|--kr216.display-dump@0@Hello, KR216!@"
+    "<HELLO>|--display=null|--max-steps|1000000|--kr216.display-dump|--exit-policy|family@0@Hello, KR216!@"
     # A guest status passes through verbatim under both policies.
-    "<ABI>|--kr216.display-dump@42@abi ok@"
-    "<ABI>|--kr216.display-dump|--exit-policy|family@42@abi ok@"
+    "<ABI>|--display=null|--max-steps|1000000|--kr216.display-dump@42@abi ok@"
+    "<ABI>|--display=null|--max-steps|1000000|--kr216.display-dump|--exit-policy|family@42@abi ok@"
 )
 
 set(index 0)

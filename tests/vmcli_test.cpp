@@ -169,9 +169,9 @@ void expands_the_bare_display_spelling() {
         check_equal(parsed.find("--display")->value, "auto", "the bare spelling is auto");
     }
     check(parsed.guest_args.size() == 2, "the guest arguments survive");
-    // Without the option the display stays off: the parser records nothing.
+    // Without the option the parser records nothing; the emulator applies the surface default.
     check(parse_line({"image.kr216"}).find("--display") == nullptr,
-          "no --display means the display is off");
+          "no --display is not recorded; the emulator applies the surface default");
 }
 
 void table_has_no_local_display_names() {
@@ -374,6 +374,10 @@ void help_is_generated_from_the_table() {
           "the usage line leads the help");
     check(help.find("--display <auto|window|headless|null>") != std::string::npos,
           "the shared display option is documented");
+    check(help.find("(default: window)") != std::string::npos,
+          "the display default is the window presenter");
+    check(help.find("(unit: instructions; default: 0)") != std::string::npos,
+          "the budget default is the no-limit spelling");
     check(help.find("--screenshot <path>") != std::string::npos,
           "the screenshot option is documented");
     check(help.find("--quiet") != std::string::npos, "--quiet is documented");

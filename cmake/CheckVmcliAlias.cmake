@@ -1,7 +1,8 @@
 # One deprecated kr216 spelling against its canonical surface-1 name: the same
 # image, the same stdout and the same exit status, and exactly the one warning the
 # contract fixes on stderr (docs/vm-cli.md, "Deprecation policy"). The canonical
-# spelling must write nothing to stderr.
+# spelling must add no warning of its own; the one presentation diagnostic a
+# headless run writes is not a deprecation warning and is filtered out first.
 #
 # Required: VM, VM_NAME, IMAGE, LEGACY, CANONICAL
 #   LEGACY, CANONICAL -- '|'-separated arguments after `vm IMAGE`
@@ -26,14 +27,24 @@ endfunction()
 build_arguments("${LEGACY}" legacy_arguments)
 build_arguments("${CANONICAL}" canonical_arguments)
 
+# A headless run still creates the null presenter, and every run with a presenter writes one
+# `kr216: display: ...` diagnostic line to stderr when it ends. The alias row pins the
+# deprecation sentence, so drop the presentation line before comparing stderr.
+function(without_display_diagnostic text out)
+    string(REGEX REPLACE "kr216: display: [^\n]*\n" "" filtered "${text}")
+    set(${out} "${filtered}" PARENT_SCOPE)
+endfunction()
+
 execute_process(COMMAND "${VM}" vm "${IMAGE}" ${legacy_arguments}
                 OUTPUT_VARIABLE legacy_output
-                ERROR_VARIABLE legacy_error
+                ERROR_VARIABLE legacy_error_raw
                 RESULT_VARIABLE legacy_status)
 execute_process(COMMAND "${VM}" vm "${IMAGE}" ${canonical_arguments}
                 OUTPUT_VARIABLE canonical_output
-                ERROR_VARIABLE canonical_error
+                ERROR_VARIABLE canonical_error_raw
                 RESULT_VARIABLE canonical_status)
+without_display_diagnostic("${legacy_error_raw}" legacy_error)
+without_display_diagnostic("${canonical_error_raw}" canonical_error)
 
 if(NOT legacy_status STREQUAL canonical_status)
     message(FATAL_ERROR

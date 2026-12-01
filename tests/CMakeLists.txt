@@ -69,7 +69,7 @@ add_test(NAME vmcli_help
             "-DVM=$<TARGET_FILE:kr216_emu>"
             "-DARGS=vm|--help"
             -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=usage: kr216 vm <image>|--kr216.display-dump|--screenshot|--quiet|--max-instructions|Aliases|surface: krvm surface 1"
+            "-DSTDOUT_CONTAINS=usage: kr216 vm <image>|--kr216.display-dump|--screenshot|--quiet|--max-instructions|Aliases|surface: krvm surface 1|unit: instructions; default: 0|(default: window)"
             -DSTDERR_EMPTY=1
             -P "${KR216_CHECK_VMCLI}")
 add_test(NAME vmcli_help_short
@@ -227,8 +227,11 @@ if(KR216_BUILD_GUEST_TESTS)
                 "-DEXPECT_DISPLAY=Hello, KR216!"
                 "-DMAX_INSTRUCTIONS=0"
                 -P ${CMAKE_SOURCE_DIR}/cmake/BuildGuestProgram.cmake)
+    # The display is on and the budget unlimited by default, so this row opts out of the
+    # window explicitly; it keeps --max-steps 0 because it is the end-to-end row for the
+    # no-limit spelling the alias maps to.
     add_test(NAME guest_hello_max_steps_alias
-        COMMAND $<TARGET_FILE:kr216_emu> --display-dump --max-steps 0
+        COMMAND $<TARGET_FILE:kr216_emu> --display=null --display-dump --max-steps 0
                 "${CMAKE_CURRENT_BINARY_DIR}/guest_hello_unlimited/program.kr216")
     set_tests_properties(guest_hello_max_steps_alias PROPERTIES
         DEPENDS guest_hello_unlimited
@@ -471,8 +474,8 @@ if(KR216_BUILD_GUEST_TESTS)
                 "-DVM=$<TARGET_FILE:kr216_emu>"
                 -DVM_NAME=kr216
                 "-DIMAGE=${vmcli_hello}"
-                "-DLEGACY=--kr216.display-dump|--max-instructions|0"
-                "-DCANONICAL=--kr216.display-dump|--max-steps|0"
+                "-DLEGACY=--kr216.display-dump|--display=null|--max-instructions|1000000"
+                "-DCANONICAL=--kr216.display-dump|--display=null|--max-steps|1000000"
                 -DEXPECT_EXIT=0
                 "-DSTDOUT_CONTAINS=Hello, KR216!"
                 "-DWARNING_FROM=--max-instructions" "-DWARNING_TO=--max-steps"
@@ -483,8 +486,8 @@ if(KR216_BUILD_GUEST_TESTS)
                 "-DVM=$<TARGET_FILE:kr216_emu>"
                 -DVM_NAME=kr216
                 "-DIMAGE=${vmcli_hello}"
-                "-DLEGACY=--display-dump|--max-steps|0"
-                "-DCANONICAL=--kr216.display-dump|--max-steps|0"
+                "-DLEGACY=--display-dump|--display=null|--max-steps|1000000"
+                "-DCANONICAL=--kr216.display-dump|--display=null|--max-steps|1000000"
                 -DEXPECT_EXIT=0
                 "-DSTDOUT_CONTAINS=Hello, KR216!"
                 "-DWARNING_FROM=--display-dump" "-DWARNING_TO=--kr216.display-dump"
@@ -495,8 +498,8 @@ if(KR216_BUILD_GUEST_TESTS)
                 "-DVM=$<TARGET_FILE:kr216_emu>"
                 -DVM_NAME=kr216
                 "-DIMAGE=${vmcli_hello}"
-                "-DLEGACY=--dump-disassembly|--max-steps|0"
-                "-DCANONICAL=--kr216.dump-disassembly|--max-steps|0"
+                "-DLEGACY=--dump-disassembly|--display=null|--max-steps|1000000"
+                "-DCANONICAL=--kr216.dump-disassembly|--display=null|--max-steps|1000000"
                 -DEXPECT_EXIT=0
                 "-DSTDOUT_CONTAINS=0200"
                 "-DWARNING_FROM=--dump-disassembly" "-DWARNING_TO=--kr216.dump-disassembly"

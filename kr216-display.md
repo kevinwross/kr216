@@ -336,16 +336,41 @@ The console device is unchanged and is the debug serial port. SYS 1 (`write`) ap
 `0xFF02` consume `console_input()`. `--console` still makes the emulator read the console from
 stdin, so an interactive debug session keeps working beside the display.
 
-The emulator (`tools/kr216-emu`) does not render the display: it owns a `Machine`, so the
-device answers a guest's calls, but a headless run has no window. Two options make a run
-inspectable and scriptable:
+The emulator (`tools/kr216-emu`) renders the display through the shared `krc::presenter`
+package (ADR 0074): `Machine` owns the `TextDisplay`, and the emulator owns the window and the
+event loop. The presenter is a front-end dependency, so `kr216::core` stays free of a window
+backend. Options:
 
 | Option | Effect |
 |---|---|
+| `--display[=MODE]` | present the text display; `MODE` is `auto` (the compiled backend: Win32 on Windows, SDL2 on Linux), `window` (require a platform window) or `headless`/`null` (the null backend, no window). Off by default, so a command line without it is unchanged; a bare `--display` is `auto` |
+| `--screenshot PATH` | after the run, write the last presented image as a binary P6 PPM; implies `--display=headless` when `--display` is not given |
 | `--display-input TEXT` / `--display-inputfile PATH` | queues text for the display line editor, one line at a time, and closes the input source when it is exhausted, so a `getchar` loop reaches EOF |
 | `--display-dump` | after the run, prints `console:` (the debug serial bytes) and `display:` (the screen rows as text) |
 
-The interactive surface is the debugger's DISPLAY view (phase 2), which reads the same
+A windowed run forwards the presenter's neutral events into the device: printable input and the
+editor keys (Backspace, Tab, Enter, Escape, Left, Right) call `push_text`/`push_key` exactly as
+the scripted input does, and a mouse button calls `push_click` at the cell under the pointer.
+Key-up, focus, resize and wheel events have no display queue. The presenter pumps between
+instruction chunks, so typing is delivered while the guest polls the display; the window closes
+with the run. Closing the window while the guest is still running stops the machine where it is
+and exits 0 with a diagnostic, because that stop is neither budget exhaustion nor a trap.
+
+Every run with a presenter prints one diagnostic to stderr when it ends:
+
+```text
+kr216: display: <backend> backend <W>x<H>, <n> present(s), presentation hash <FNV-1a>
+```
+
+The hash and the PPM are deterministic and host-independent (compiled glyph data, integer
+drawing); the committed golden is `tests/fixtures/presenter/hello-golden.ppm`. `--display=null`
+leaves the run's stdout byte-identical to a `--display-dump` run without it.
+
+A build configured with `-DKR216_DISPLAY=OFF` links no presenter; the display options then fail
+with a diagnostic instead of being silently ignored. That is the headless build path for a host
+that cannot provision the SDL2 the installed Linux presenter package requires.
+
+The interactive surface of the debugger remains the DISPLAY view (phase 2), which reads the same
 `TextDisplay`.
 
 ## 8. Guest runtime
@@ -408,6 +433,16 @@ bytes.
   section. Its CTest row is `guest_stdio`.
 - `guest_tictactoe` builds `..\krcompiler\examples\tictactoe.cpp` with the kr216 runtime and no
   input/PRNG shims, plays a scripted game through the display line editor and exits 0 at EOF.
+- `tests/presenter_test.cpp` (`display_presenter`) drives the emulator's display session
+  headlessly: the `TextDisplay` renders at 640x480, an unchanged screen presents once and hashes
+  identically in a second session, a changed cell repaints, and text, the editor keys and a click
+  reach the device's line editor, key queue and click queue.
+- The display CLI rows run headless over the image `guest_hello` builds:
+  `display_null_matches_dump` checks a `--display=null` run's stdout equals the plain
+  `--display-dump` run's, `display_screenshot_golden` compares the PPM with
+  `tests/fixtures/presenter/hello-golden.ppm` byte for byte, and `display_presentation_hash` pins
+  the final presentation hash. `display_invalid_mode` pins the status-2 diagnostic of an unknown
+  `--display` value.
 - The guest rows are opt-in: `-DKR216_BUILD_GUEST_TESTS=ON`.
 - `..\krcompiler`'s `krc_kr216_display_link` compiles the runtime and a fixture that calls
   every wrapper and references `getchar`/`rand`/`srand`, links the image and checks that the
@@ -422,10 +457,8 @@ bytes.
 - **Cell readback.** A command that returns cells would let a guest verify its own drawing;
   it would also make the host's screen state part of the guest's observable model.
 - **Interrupts and a WaitingForHost stop state.** Version 2 stays polled.
-- **Interactive display input in the emulator.** `--display-input` is a script; the emulator
-  does not read the display from the terminal. `--console` remains the console's interactive
-  mode.
-- **Wheel and pointer motion.** Clicks carry a button mask at a cell coordinate only.
+- **Wheel and pointer motion.** Clicks carry a button mask at a cell coordinate only; a wheel
+  event has no display command to reach.
 - **Cursor shape and blinking.** The ABI carries position and visibility only; a renderer
   chooses how to draw the cursor.
 
@@ -436,3 +469,4 @@ bytes.
 | 0.1 | 2026-11-27 | First draft: machine model, SYS 5 ABI, command set, line editor, guest runtime, capability rule. |
 | 0.2 | 2026-11-27 | The device moved to KRCompiler's shared `krc::display` package and the guest API to the common `<krc/display.h>`; this document now records the kr216 binding and cross-references `..\krcompiler\docs\display-abi.md`. |
 | 0.3 | 2026-11-27 | Display ABI version 2: `DISPLAY_END_OF_INPUT` (-4) and the host input-close rule (§5.1). stdio (putchar/puts/printf/getchar/getc) is defined on the display and the console becomes the debug serial port; the runtime gains `getchar`/`getc`, `rand`/`srand` and `__krc_debug_write`, and the emulator gains `--display-input`/`--display-dump`. |
+| 0.4 | 2026-12-01 | The emulator renders the display through the shared `krc::presenter` package: `--display`, `--screenshot`, forwarded window input, the presentation-hash diagnostic and the `-DKR216_DISPLAY=OFF` headless build path (§7). The device model and the guest ABI are unchanged. |

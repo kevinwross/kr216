@@ -49,10 +49,12 @@ cmake --build --preset windows-msvc-debug
 ## Build and test
 
 `build.cmd` resolves the Windows toolchain and runs the preset's configure, build and `ctest`.
-The guest rows are opt-in, so on a fresh build directory it runs the **11 host tests** only. To
+The guest rows are opt-in, so on a fresh build directory it runs the **14 host tests** only. To
 run the whole suite, configure once with `-DKR216_BUILD_GUEST_TESTS=ON`; `krc` and `krld` must be
 reachable through `cmake/KrGuest.cmake` (a sibling `../krcompiler` build tree, or `KRG_KRC` and
-`KRG_KRLD`):
+`KRG_KRLD`). The display rows need the installed `krc-presenter` package from the same prefix as
+`krc-display`; `-DKR216_DISPLAY=OFF` builds the emulator without it, as a documented headless
+build path:
 
 ```powershell
 # Windows, from a Developer PowerShell (cmake on PATH); build.cmd then reuses this cache:
@@ -137,11 +139,18 @@ knowing:
 
 | Option | Effect |
 |---|---|
-| `--max-instructions N` (`--max-steps`) | instruction budget; `0` means no limit |
+| `--max-steps N` (`--max-instructions`) | instruction budget; `0` means no limit |
 | `--input TEXT`, `--console` | debug-serial console input |
+| `--display[=auto\|window\|headless]` | render the text display in a window; `headless` (or `null`) is the null backend, and the option is off by default |
+| `--screenshot PATH` | write the last presented screen as a binary P6 PPM; headless unless `--display` says otherwise |
 | `--display-input TEXT`, `--display-dump` | scripted display stdio, and the console/screen dump |
 | `--symbols PATH` | function labels from `krc --dump-symbols image` |
 | `--break`, `--watch`, `--watch-page`, `--watch-fp` | the four debugging instruments |
+
+A windowed run forwards typed text, the editor keys and mouse clicks to the display device, and
+prints the backend and the deterministic presentation hash to stderr when it ends. The whole
+display path is headless-capable: `--display=null` and `--screenshot` open no window, and a build
+configured with `-DKR216_DISPLAY=OFF` links no presenter at all.
 
 A fault exits 4 and reports the failing access and the stack:
 

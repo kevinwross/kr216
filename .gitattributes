@@ -25,6 +25,8 @@
 *.pdf   binary
 *.woff  binary
 *.woff2 binary
+# Committed presenter screenshots are binary P6 PPM and compared byte for byte.
+*.ppm   binary
 
 # Lockfiles are LF regardless of platform.
 package-lock.json  text eol=lf

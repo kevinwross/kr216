@@ -12,31 +12,73 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "kr216/image.h"
 #include "kr216/machine.h"
 
+#if defined(KR216_HAS_PRESENTER)
+#include "display_session.h"
+#endif
+
 namespace {
 
 void usage(const char* program) {
     std::fprintf(stderr,
-                 "usage: %s [--max-instructions N] [--input TEXT] [--inputfile PATH] [--dump-disassembly]\n"
-                 "          [--display-input TEXT] [--display-dump] [--symbols PATH] image\n"
+                 "usage: %s [--max-steps N] [--input TEXT] [--inputfile PATH]\n"
+                 "          [--display[=MODE]] [--screenshot PATH] [--display-input TEXT]\n"
+                 "          [--display-inputfile PATH] [--display-dump] [--dump-disassembly]\n"
+                 "          [--symbols PATH] image\n"
                  "\n"
-                 "  --max-instructions N  stop after N instructions (default 10000000; 0 = no limit)\n"
-                 "  --max-steps N         alias for --max-instructions\n"
+                 "  --max-steps N         stop after N instructions (default 10000000; 0 = no limit)\n"
+                 "  --max-instructions N  alias for --max-steps\n"
                  "  --input TEXT          console input the guest can read with SYS read (debug serial)\n"
                  "  --inputfile PATH      queue a file's console input, then read stdin\n"
+                 "  --console-input TEXT  canonical spelling of --input\n"
+                 "  --console-inputfile PATH  canonical spelling of --inputfile\n"
                  "  --console             run with stdin and stdout as the guest console\n"
+                 "  --display[=MODE]      present the text display in a window; MODE is auto (the\n"
+                 "                        compiled backend), window (require a platform window) or\n"
+                 "                        headless/null (no window). Off by default, so a run without\n"
+                 "                        it is headless and unchanged\n"
+                 "  --screenshot PATH     write the last presented screen as a binary P6 PPM; implies\n"
+                 "                        --display=headless when --display is not given\n"
                  "  --display-input TEXT  scripted text for the display line editor (stdin); the input\n"
                  "                        source closes when the text is exhausted, so the guest sees EOF\n"
                  "  --display-inputfile PATH  read that display input from a file instead\n"
                  "  --display-dump        print the console bytes and the display screen after the run\n"
+                 "  --kr216.display-dump  canonical spelling of --display-dump\n"
                  "  --dump-disassembly    print the executable section's instructions first\n"
+                 "  --kr216.dump-disassembly  canonical spelling of --dump-disassembly\n"
+                 "  -h, --help            print this help and exit\n"
                  "  --symbols PATH        label the trap PC and stack from a `krc --dump-symbols` listing\n",
                  program);
+}
+
+// The emulator's --display mode. Off is the default: no presenter is created, no window opens
+// and every existing command behaves exactly as it did before the option existed.
+enum class DisplayMode : std::uint8_t { Off = 0, Auto = 1, Window = 2, Headless = 3 };
+
+// Accepts the surface-1 spelling set of docs/vm-cli.md plus `null`, the spelling this VM's
+// docs give for the headless mode (the display ABI's "no input" spelling has no window either,
+// so both map to the null backend).
+bool parse_display_mode(const std::string& value, DisplayMode& mode) {
+    if (value == "auto") {
+        mode = DisplayMode::Auto;
+        return true;
+    }
+    if (value == "window") {
+        mode = DisplayMode::Window;
+        return true;
+    }
+    if (value == "headless" || value == "null") {
+        mode = DisplayMode::Headless;
+        return true;
+    }
+    return false;
 }
 
 // A function range from a `krc --dump-symbols` listing:
@@ -192,6 +234,12 @@ int main(int argc, char** argv) {
     bool console = false;
     bool stdin_fallback = false;
     bool display_dump = false;
+    // --display is off by default; --screenshot implies the headless backend when --display is
+    // not given, because a screenshot needs a presented image and no window needs to open.
+    bool display_requested = false;
+    DisplayMode display_mode = DisplayMode::Off;
+    bool screenshot_given = false;
+    std::string screenshot_path;
     bool display_input_given = false;
     std::string display_input;
     // The refill lambda below outlives the block that arms it, so the cursor into
@@ -219,9 +267,11 @@ int main(int argc, char** argv) {
         if ((argument == "--max-instructions" || argument == "--max-steps") &&
             index + 1 < argc) {
             budget = static_cast<std::size_t>(std::strtoull(argv[++index], nullptr, 0));
-        } else if (argument == "--input" && index + 1 < argc) {
+        } else if ((argument == "--input" || argument == "--console-input") &&
+                   index + 1 < argc) {
             input = argv[++index];
-        } else if (argument == "--inputfile" && index + 1 < argc) {
+        } else if ((argument == "--inputfile" || argument == "--console-inputfile") &&
+                   index + 1 < argc) {
             const char* path = argv[++index];
             std::ifstream input_file(path, std::ios::binary);
             if (!input_file) {
@@ -233,6 +283,28 @@ int main(int argc, char** argv) {
             stdin_fallback = true;
         } else if (argument == "--console") {
             console = true;
+        } else if (argument == "--display") {
+            display_requested = true;
+            display_mode = DisplayMode::Auto;
+        } else if (argument.rfind("--display=", 0) == 0) {
+            const std::string value = argument.substr(std::strlen("--display="));
+            if (!parse_display_mode(value, display_mode)) {
+                std::fprintf(stderr,
+                             "kr216: invalid value for '--display': '%s' "
+                             "(expected one of auto|window|headless|null)\n",
+                             value.c_str());
+                return 2;
+            }
+            display_requested = true;
+        } else if (argument == "--screenshot" && index + 1 < argc) {
+            screenshot_path = argv[++index];
+            screenshot_given = true;
+        } else if (argument.rfind("--screenshot=", 0) == 0) {
+            screenshot_path = argument.substr(std::strlen("--screenshot="));
+            screenshot_given = true;
+        } else if (argument == "--screenshot") {
+            std::fprintf(stderr, "kr216: option '--screenshot' needs a value (<path>)\n");
+            return 2;
         } else if (argument == "--display-input" && index + 1 < argc) {
             display_input = argv[++index];
             display_input_given = true;
@@ -246,11 +318,12 @@ int main(int argc, char** argv) {
             display_input.assign(std::istreambuf_iterator<char>(display_file),
                                  std::istreambuf_iterator<char>());
             display_input_given = true;
-        } else if (argument == "--display-dump") {
+        } else if (argument == "--display-dump" || argument == "--kr216.display-dump") {
             display_dump = true;
         } else if (argument == "--symbols" && index + 1 < argc) {
             symbols_path = argv[++index];
-        } else if (argument == "--dump-disassembly") {
+        } else if (argument == "--dump-disassembly" ||
+                   argument == "--kr216.dump-disassembly") {
             dump = true;
         } else if (argument == "--watch" && index + 1 < argc) {
             watch_address = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 0));
@@ -265,7 +338,7 @@ int main(int argc, char** argv) {
             page = true;
         } else if (argument == "--watch-fp") {
             frame_pointer = true;
-        } else if (argument == "--help") {
+        } else if (argument == "--help" || argument == "-h") {
             usage(argv[0]);
             return 0;
         } else if (!argument.empty() && argument[0] == '-') {
@@ -275,6 +348,20 @@ int main(int argc, char** argv) {
             image_path = argv[index];
         }
     }
+    if (screenshot_given && screenshot_path.empty()) {
+        std::fprintf(stderr, "kr216: invalid value for '--screenshot': '' (expected <path>)\n");
+        return 2;
+    }
+#if !defined(KR216_HAS_PRESENTER)
+    // The option exists in this build's help because the contract is the same everywhere; the
+    // build that cannot honour it says so instead of silently running headless.
+    if (display_requested || screenshot_given) {
+        std::fprintf(
+            stderr,
+            "kr216: display support is not built (configure with -DKR216_DISPLAY=ON)\n");
+        return 2;
+    }
+#endif
     if (image_path == nullptr) {
         usage(argv[0]);
         return 2;
@@ -380,6 +467,42 @@ int main(int argc, char** argv) {
         }
     }
 
+    // The presenter is created before the machine runs, so a --display=window run opens its
+    // window with the machine ready and --screenshot can present the final screen even when no
+    // --display was given (headless). The backend is resolved here: auto selects the compiled
+    // one, window refuses a build with no platform window, null is always available.
+#if defined(KR216_HAS_PRESENTER)
+    std::unique_ptr<kr216::DisplaySession> display_session;
+    if (display_requested || screenshot_given) {
+        const DisplayMode mode = display_requested ? display_mode : DisplayMode::Off;
+        krc::presenter::Backend backend = krc::presenter::Backend::Null;
+        if (mode == DisplayMode::Auto) {
+            backend = krc::presenter::Backend::Auto;
+        } else if (mode == DisplayMode::Window) {
+            backend = krc::presenter::compiled_backend();
+            if (backend == krc::presenter::Backend::Null) {
+                std::fprintf(stderr,
+                             "kr216: --display=window: this build has no window backend "
+                             "(only the null backend is compiled)\n");
+                return 2;
+            }
+        }
+        try {
+            display_session = std::make_unique<kr216::DisplaySession>(
+                machine.display(), backend, std::string("kr216: ") + image_path);
+        } catch (const std::invalid_argument& error) {
+            std::fprintf(stderr, "kr216: %s\n", error.what());
+            return 2;
+        }
+        if (!display_session->valid()) {
+            std::fprintf(
+                stderr, "kr216: cannot open the %s display window\n",
+                std::string(krc::presenter::backend_name(display_session->backend())).c_str());
+            return 2;
+        }
+    }
+#endif
+
     // With an instrument asked for, the single run() call becomes a step loop:
     // each instrument has to sample before and after one instruction, which run()
     // does not offer.
@@ -389,10 +512,39 @@ int main(int argc, char** argv) {
     const bool unlimited = budget == 0;
     const std::size_t run_budget =
         unlimited ? std::numeric_limits<std::size_t>::max() : budget;
+#if defined(KR216_HAS_PRESENTER)
+    // A windowed run pumps between chunks of machine work rather than once at exit: the screen
+    // follows the guest and typed input is delivered on the next pump. The chunk is instruction
+    // count, not wall time, so the executed instruction stream is exactly the un-chunked one.
+    constexpr std::size_t kDisplayPumpInterval = 4096;
+    bool display_closed = false;
+    const auto pump_display = [&]() -> bool {
+        if (display_session != nullptr && !display_session->pump()) {
+            display_closed = true;
+            return false;
+        }
+        return true;
+    };
+#endif
     kr216::StopReason reason = kr216::StopReason::Running;
     bool stopped_at_break = false;
     if (!watch && !breakpoint && !page && !frame_pointer) {
-        reason = machine.run(run_budget);
+#if defined(KR216_HAS_PRESENTER)
+        if (display_session != nullptr) {
+            std::size_t remaining = run_budget;
+            while (remaining > 0) {
+                const std::size_t chunk = std::min(kDisplayPumpInterval, remaining);
+                reason = machine.run(chunk);
+                remaining -= chunk;
+                if (!pump_display() || reason != kr216::StopReason::Running) {
+                    break;
+                }
+            }
+        } else
+#endif
+        {
+            reason = machine.run(run_budget);
+        }
     } else {
         std::vector<std::uint8_t> page_before;
         std::size_t done = 0;
@@ -426,6 +578,11 @@ int main(int argc, char** argv) {
             }
             reason = machine.step();
             ++done;
+#if defined(KR216_HAS_PRESENTER)
+            if ((done % kDisplayPumpInterval) == 0 && !pump_display()) {
+                break;
+            }
+#endif
             if (watch) {
                 const std::uint16_t watched_after = machine.read_memory_word(watch_address);
                 if (watched_after != watched_before) {
@@ -461,6 +618,31 @@ int main(int argc, char** argv) {
             }
         }
     }
+#if defined(KR216_HAS_PRESENTER)
+    if (display_session != nullptr) {
+        // The final pump paints the screen the guest left behind and asks the window to
+        // redraw, so the hash and the screenshot describe the final image rather than the last
+        // intermediate one shown while the machine was running.
+        if (!display_closed) {
+            (void)display_session->pump();
+        }
+        if (screenshot_given && !display_session->screenshot_ppm(screenshot_path)) {
+            std::fprintf(stderr, "kr216: cannot write screenshot %s\n", screenshot_path.c_str());
+            return 2;
+        }
+        const std::uint64_t presentations = display_session->presentations();
+        std::fprintf(stderr,
+                     "kr216: display: %s backend %ux%u, %llu present%s, "
+                     "presentation hash %llu\n",
+                     std::string(krc::presenter::backend_name(display_session->backend()))
+                         .c_str(),
+                     static_cast<unsigned>(display_session->presentation_width()),
+                     static_cast<unsigned>(display_session->presentation_height()),
+                     static_cast<unsigned long long>(presentations),
+                     presentations == 1 ? "" : "s",
+                     static_cast<unsigned long long>(display_session->presentation_hash()));
+    }
+#endif
     if (display_dump) {
         // Two named sections so a test can tell the debug serial console from stdio's display.
         // The screen is rendered as text rows: every cell code is one character, blanks are
@@ -497,6 +679,16 @@ int main(int argc, char** argv) {
     } else if (!console) {
         std::fwrite(machine.console_output().data(), 1, machine.console_output().size(), stdout);
     }
+
+#if defined(KR216_HAS_PRESENTER)
+    // A window close stops the machine where it is; it is neither budget exhaustion nor a trap,
+    // so report it as the deliberate stop it was instead of the status switch below.
+    if (display_closed) {
+        std::fprintf(stderr, "kr216: display closed after %llu instructions\n",
+                     static_cast<unsigned long long>(machine.state().retired));
+        return 0;
+    }
+#endif
 
     switch (reason) {
     case kr216::StopReason::Exited:

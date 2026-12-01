@@ -16,6 +16,33 @@ enable_testing()
 # The host text display is the shared krc::display package, installed by KRCompiler; this
 # repository does not carry a copy of it (docs/display-abi.md). A configure without the
 # package fails here rather than at link time.
+#
+# The emulator's window and headless presentation come from krc::presenter, a sibling of
+# krc-display (ADR 0074). It is a front-end dependency: the emulator tool links it, the
+# machine core does not. The null backend is always compiled, so --display=null, --screenshot
+# and every test row run without an OS window; a source build with -DKR216_DISPLAY=OFF links
+# no presenter at all and is the headless path for a host that cannot provision the Linux
+# package's required SDL2.
+option(KR216_DISPLAY "Build the emulator's presenter-backed display window (krc-presenter)" ON)
+if(KR216_DISPLAY)
+    # krc-display and krc-presenter are two package configs over one install's export set:
+    # `krc-targets.cmake` defines krc::toolchain, krc::debug, krc::display, krc::vmcli and
+    # krc::presenter together, and refuses a partial set. A cached krc-display_DIR from a
+    # configure made before the presenter existed names a prefix that carries the older
+    # three-target set, so the second find would trip that guard. Resolve the presenter from
+    # the search path first, then pin krc-display to the same install it came from.
+    find_package(krc-presenter CONFIG QUIET)
+    if(krc-presenter_FOUND)
+        get_filename_component(_krc_presenter_prefix "${krc-presenter_DIR}/../../.." ABSOLUTE)
+        if(EXISTS "${_krc_presenter_prefix}/lib/cmake/krc-display/krc-display-config.cmake")
+            set(krc-display_DIR "${_krc_presenter_prefix}/lib/cmake/krc-display"
+                CACHE PATH "Directory containing krc-display-config.cmake" FORCE)
+        endif()
+    endif()
+    find_package(krc-presenter CONFIG REQUIRED)
+else()
+    message(STATUS "display support is off: the emulator builds without krc-presenter")
+endif()
 find_package(krc-display CONFIG REQUIRED)
 
 # src/ is host code, built by the host toolchain. src216/ is guest code, compiled by

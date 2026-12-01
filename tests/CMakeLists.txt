@@ -39,8 +39,21 @@ add_executable(traps_test traps_test.cpp)
 target_link_libraries(traps_test PRIVATE kr216_core)
 add_test(NAME traps COMMAND traps_test)
 
+# The emulator's presenter-backed display over krc::presenter's null backend: no OS window opens,
+# so these rows run on every host. The unit case drives the session directly (rendering,
+# determinism and input forwarding); the invalid-value case is the CLI's loud failure.
+if(TARGET kr216_present)
+    add_executable(presenter_test presenter_test.cpp)
+    target_link_libraries(presenter_test PRIVATE kr216_present kr216_core)
+    add_test(NAME display_presenter COMMAND presenter_test)
 
-
+    add_test(NAME display_invalid_mode
+        COMMAND ${CMAKE_COMMAND}
+                "-DEMU=$<TARGET_FILE:kr216_emu>"
+                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_invalid_mode"
+                "-DMODE=invalid"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+endif()
 
 
 if(KR216_BUILD_GUEST_TESTS)
@@ -78,6 +91,44 @@ if(KR216_BUILD_GUEST_TESTS)
     set_tests_properties(guest_hello_max_steps_alias PROPERTIES
         DEPENDS guest_hello_unlimited
         PASS_REGULAR_EXPRESSION "Hello, KR216!")
+
+    # The display CLI over the same guest image. --display=null is the headless backend, so it
+    # must leave the run's stdout exactly as --display-dump produced it. The screenshot and the
+    # presentation hash are pinned to a committed golden: the image is host-independent (compiled
+    # glyph data, integer drawing), so a mismatch is a real renderer or fixture change.
+    if(TARGET kr216_present)
+        set(display_fixture "${CMAKE_CURRENT_BINARY_DIR}/guest_hello/program.kr216")
+        set(display_golden "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/presenter/hello-golden.ppm")
+        # The presentation hash of the final 640x480 screen (FNV-1a in krc::presenter::FrameView).
+        set(display_hash "10255113219835817495")
+
+        add_test(NAME display_null_matches_dump
+            COMMAND ${CMAKE_COMMAND}
+                    "-DEMU=$<TARGET_FILE:kr216_emu>"
+                    "-DIMAGE=${display_fixture}"
+                    "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_null_matches_dump"
+                    "-DMODE=equal-dump"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+        add_test(NAME display_screenshot_golden
+            COMMAND ${CMAKE_COMMAND}
+                    "-DEMU=$<TARGET_FILE:kr216_emu>"
+                    "-DIMAGE=${display_fixture}"
+                    "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_screenshot_golden"
+                    "-DMODE=screenshot"
+                    "-DEXPECT_GOLDEN=${display_golden}"
+                    "-DEXPECT_HASH=${display_hash}"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+        add_test(NAME display_presentation_hash
+            COMMAND ${CMAKE_COMMAND}
+                    "-DEMU=$<TARGET_FILE:kr216_emu>"
+                    "-DIMAGE=${display_fixture}"
+                    "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_presentation_hash"
+                    "-DMODE=hash"
+                    "-DEXPECT_HASH=${display_hash}"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+        set_tests_properties(display_null_matches_dump display_screenshot_golden
+                             display_presentation_hash PROPERTIES DEPENDS guest_hello)
+    endif()
 
     # The trap report: the failing access (address, width, direction), the labelled
     # faulting PC, the FP chain, and — when the chain cannot name the caller — the

@@ -63,7 +63,10 @@ The commands are `build.cmd` (Windows, and a wrapper over the preset only), and 
 preset trio (`cmake --preset linux-gcc-debug`, `cmake --build --preset linux-gcc-debug`,
 `ctest --preset linux-gcc-debug`). The guest rows are off by default: add
 `-DKR216_BUILD_GUEST_TESTS=ON` to the configure when the change reaches `src216/`, the runtime
-or the guest tests; without it the suite is 11 host tests, not 62.
+or the guest tests; without it the suite is 14 host tests, not 68. The presenter-backed display is
+on by default (`KR216_DISPLAY=ON`, the shared `krc-presenter` package); `-DKR216_DISPLAY=OFF`
+links no presenter, registers none of the display rows and is the headless build path for a host
+that cannot provision the Linux package's SDL2.
 
 ## Platform targets
 

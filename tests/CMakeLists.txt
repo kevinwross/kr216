@@ -52,7 +52,7 @@ if(TARGET kr216_present)
                 "-DEMU=$<TARGET_FILE:kr216_emu>"
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_invalid_mode"
                 "-DMODE=invalid"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayCli.cmake)
 endif()
 
 
@@ -108,7 +108,7 @@ if(KR216_BUILD_GUEST_TESTS)
                     "-DIMAGE=${display_fixture}"
                     "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_null_matches_dump"
                     "-DMODE=equal-dump"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayCli.cmake)
         add_test(NAME display_screenshot_golden
             COMMAND ${CMAKE_COMMAND}
                     "-DEMU=$<TARGET_FILE:kr216_emu>"
@@ -117,7 +117,7 @@ if(KR216_BUILD_GUEST_TESTS)
                     "-DMODE=screenshot"
                     "-DEXPECT_GOLDEN=${display_golden}"
                     "-DEXPECT_HASH=${display_hash}"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayCli.cmake)
         add_test(NAME display_presentation_hash
             COMMAND ${CMAKE_COMMAND}
                     "-DEMU=$<TARGET_FILE:kr216_emu>"
@@ -125,7 +125,7 @@ if(KR216_BUILD_GUEST_TESTS)
                     "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_presentation_hash"
                     "-DMODE=hash"
                     "-DEXPECT_HASH=${display_hash}"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayCli.cmake)
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayCli.cmake)
         set_tests_properties(display_null_matches_dump display_screenshot_golden
                              display_presentation_hash PROPERTIES DEPENDS guest_hello)
     endif()

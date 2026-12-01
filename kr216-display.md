@@ -339,14 +339,21 @@ stdin, so an interactive debug session keeps working beside the display.
 The emulator (`tools/kr216-emu`) renders the display through the shared `krc::presenter`
 package (ADR 0074): `Machine` owns the `TextDisplay`, and the emulator owns the window and the
 event loop. The presenter is a front-end dependency, so `kr216::core` stays free of a window
-backend. Options:
+backend. The display options are canonical names of the family's `krvm surface 1` CLI
+(`..\krcompiler\docs\vm-cli.md`), parsed through the installed header-only `krc-vmcli` package.
+Options:
 
 | Option | Effect |
 |---|---|
-| `--display[=MODE]` | present the text display; `MODE` is `auto` (the compiled backend: Win32 on Windows, SDL2 on Linux), `window` (require a platform window) or `headless`/`null` (the null backend, no window). Off by default, so a command line without it is unchanged; a bare `--display` is `auto` |
+| `--display[=MODE]` | present the text display; `MODE` is `auto` (the compiled backend: Win32 on Windows, SDL2 on Linux), `window` (require a platform window) or `headless`/`null` (the null backend, no window). Off by default, so a command line without it is unchanged; a bare `--display` is `auto`. The bare spelling is the VM's compatibility expansion of the surface option, which otherwise takes `--display=MODE` |
 | `--screenshot PATH` | after the run, write the last presented image as a binary P6 PPM; implies `--display=headless` when `--display` is not given |
 | `--display-input TEXT` / `--display-inputfile PATH` | queues text for the display line editor, one line at a time, and closes the input source when it is exhausted, so a `getchar` loop reaches EOF |
-| `--display-dump` | after the run, prints `console:` (the debug serial bytes) and `display:` (the screen rows as text) |
+| `--kr216.display-dump` (`--display-dump`) | after the run, prints `console:` (the debug serial bytes) and `display:` (the screen rows as text) |
+
+The parenthesized spellings are the pre-surface-1 aliases: they still work and print one
+deprecation warning on stderr, which `--quiet` suppresses. `--display-dump` and
+`--dump-disassembly` are the only names this VM deprecated into its own namespace; the other
+display names were introduced by surface 1 and have no alias.
 
 A windowed run forwards the presenter's neutral events into the device: printable input and the
 editor keys (Backspace, Tab, Enter, Escape, Left, Right) call `push_text`/`push_key` exactly as
@@ -470,3 +477,4 @@ bytes.
 | 0.2 | 2026-11-27 | The device moved to KRCompiler's shared `krc::display` package and the guest API to the common `<krc/display.h>`; this document now records the kr216 binding and cross-references `..\krcompiler\docs\display-abi.md`. |
 | 0.3 | 2026-11-27 | Display ABI version 2: `DISPLAY_END_OF_INPUT` (-4) and the host input-close rule (§5.1). stdio (putchar/puts/printf/getchar/getc) is defined on the display and the console becomes the debug serial port; the runtime gains `getchar`/`getc`, `rand`/`srand` and `__krc_debug_write`, and the emulator gains `--display-input`/`--display-dump`. |
 | 0.4 | 2026-12-01 | The emulator renders the display through the shared `krc::presenter` package: `--display`, `--screenshot`, forwarded window input, the presentation-hash diagnostic and the `-DKR216_DISPLAY=OFF` headless build path (§7). The device model and the guest ABI are unchanged. |
+| 0.5 | 2026-12-01 | The emulator adopts the family's `krvm surface 1` CLI (ADR 0074) through the installed `krc-vmcli` package: `--display`, `--screenshot` and the input options are the shared canonical spellings, the bare `--display` stays as this VM's compatibility expansion of the auto mode, and `--display-dump`/`--dump-disassembly` become deprecated aliases of the namespaced names that warn once and are suppressed by `--quiet` (§7). |

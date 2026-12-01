@@ -39,6 +39,135 @@ add_executable(traps_test traps_test.cpp)
 target_link_libraries(traps_test PRIVATE kr216_core)
 add_test(NAME traps COMMAND traps_test)
 
+# kr216's row of the `krvm surface 1` CLI (ADR 0074): the VmSpec the executable
+# parses against, every kr216 spelling, the strict-value rules and the
+# diagnostics. The unit case reads tools/kr216-emu/cli.h, the same registration
+# main.cpp uses.
+add_executable(vmcli_test vmcli_test.cpp)
+target_link_libraries(vmcli_test PRIVATE kr216_cli)
+add_test(NAME vmcli COMMAND vmcli_test)
+
+# The executable-level CLI rows that need no guest image: the generated help and
+# version tuple, the family schema document, the diagnostics, the strict-integer
+# table and the exit policy's host stops. They run in a host-only configure too,
+# so the context is checked on a tree without krc.
+set(KR216_CHECK_VMCLI "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliCli.cmake")
+set(KR216_CHECK_VMCLI_ALIAS "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliAlias.cmake")
+set(KR216_CHECK_VMCLI_DIAGNOSTICS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliDiagnostics.cmake")
+set(KR216_CHECK_VMCLI_INTEGERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliIntegers.cmake")
+set(KR216_CHECK_VMCLI_EXIT_POLICY
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliExitPolicy.cmake")
+set(KR216_CHECK_VMCLI_EXIT_CODES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliExitCodes.cmake")
+set(KR216_CHECK_VMCLI_SCHEMA "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliSchema.cmake")
+set(KR216_VMCLI_SCHEMA_WORK "${CMAKE_CURRENT_BINARY_DIR}/vmcli-schema")
+
+add_test(NAME vmcli_help
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DARGS=vm|--help"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=usage: kr216 vm <image>|--kr216.display-dump|--screenshot|--quiet|--max-instructions|Aliases|surface: krvm surface 1"
+            -DSTDERR_EMPTY=1
+            -P "${KR216_CHECK_VMCLI}")
+add_test(NAME vmcli_help_short
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DARGS=vm|-h"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=usage: kr216 vm <image>"
+            -DSTDERR_EMPTY=1
+            -P "${KR216_CHECK_VMCLI}")
+
+# The version tuple begins with the surface token; the executable-level spelling
+# predates the `vm` word this VM gains and prints the same tuple.
+add_test(NAME vmcli_version
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DARGS=vm|--version"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=krvm surface 1 (schema 1)"
+            -DSTDERR_EMPTY=1
+            -P "${KR216_CHECK_VMCLI}")
+add_test(NAME vmcli_version_bare
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DARGS=--version"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=krvm surface 1 (schema 1)"
+            -DSTDERR_EMPTY=1
+            -P "${KR216_CHECK_VMCLI}")
+
+# The compatibility spelling this VM has always documented: the bare `--display`
+# selects the auto mode. This row needs the presenter: with display support off the
+# emulator rejects any display request before it opens the image, so the row is
+# registered beside the other display rows and proved there.
+# Options may precede the image: the image is the only positional argument, not
+# the first one.
+add_test(NAME vmcli_image_after_options
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DARGS=vm|--max-steps|10|--kr216.display-dump|missing.kr216"
+            -DEXPECT_EXIT=2
+            "-DSTDERR_EXACT=kr216: cannot open missing.kr216"
+            -DSTDOUT_EMPTY=1
+            -P "${KR216_CHECK_VMCLI}")
+
+# `--` ends the options: a word that looks like one after it is the guest's, so
+# `--help` there must not print the help and exit 0.
+add_test(NAME vmcli_end_of_options
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DARGS=vm|missing.kr216|--|--help|--bogus"
+            -DEXPECT_EXIT=2
+            "-DSTDERR_EXACT=kr216: cannot open missing.kr216"
+            -DSTDOUT_EMPTY=1
+            -P "${KR216_CHECK_VMCLI}")
+
+# --dump-schema is the family document, byte-identical on every VM: compare it
+# with the checked-in golden in the compiler checkout, twice.
+add_test(NAME vmcli_dump_schema
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            "-DWORK=${KR216_VMCLI_SCHEMA_WORK}/golden"
+            -DMODE=golden
+            "-DGOLDEN=${KR216_VMCLI_GOLDEN}"
+            -P "${KR216_CHECK_VMCLI_SCHEMA}")
+
+# The same document, parsed and checked against docs/vm-cli.schema.json. Node is
+# the family's script runtime (the ISA lint uses it too); the row exists only
+# where a validator can run, so a host without Node shows the skip in its row
+# count instead of passing silently.
+if(KR216_NODE_EXECUTABLE)
+    add_test(NAME vmcli_schema_valid
+        COMMAND ${CMAKE_COMMAND}
+                "-DVM=$<TARGET_FILE:kr216_emu>"
+                "-DWORK=${KR216_VMCLI_SCHEMA_WORK}/validate"
+                -DMODE=validate
+                "-DNODE=${KR216_NODE_EXECUTABLE}"
+                "-DSCHEMA=${KR216_VMCLI_SCHEMA}"
+                "-DVALIDATOR=${CMAKE_CURRENT_SOURCE_DIR}/../tools/check-vmcli-schema.mjs"
+                -P "${KR216_CHECK_VMCLI_SCHEMA}")
+else()
+    message(STATUS
+        "kr216: node not found; the --dump-schema schema-validation row is not registered")
+endif()
+
+add_test(NAME vmcli_diagnostics
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            -P "${KR216_CHECK_VMCLI_DIAGNOSTICS}")
+add_test(NAME vmcli_strict_integer
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            -P "${KR216_CHECK_VMCLI_INTEGERS}")
+add_test(NAME vmcli_exit_policy_host
+    COMMAND ${CMAKE_COMMAND}
+            "-DVM=$<TARGET_FILE:kr216_emu>"
+            -P "${KR216_CHECK_VMCLI_EXIT_POLICY}")
+
 # The emulator's presenter-backed display over krc::presenter's null backend: no OS window opens,
 # so these rows run on every host. The unit case drives the session directly (rendering,
 # determinism and input forwarding); the invalid-value case is the CLI's loud failure.
@@ -46,6 +175,19 @@ if(TARGET kr216_present)
     add_executable(presenter_test presenter_test.cpp)
     target_link_libraries(presenter_test PRIVATE kr216_present kr216_core)
     add_test(NAME display_presenter COMMAND presenter_test)
+
+    # The bare `--display` compatibility spelling: the run stops at the unreadable
+    # image, which proves the expansion handed the parser a valid mode instead of
+    # consuming the image path as the option's value. A build with display support
+    # off rejects the option before the image is opened, so the row lives here.
+    add_test(NAME vmcli_bare_display
+        COMMAND ${CMAKE_COMMAND}
+                "-DVM=$<TARGET_FILE:kr216_emu>"
+                "-DARGS=vm|--display|missing.kr216"
+                -DEXPECT_EXIT=2
+                "-DSTDERR_EXACT=kr216: cannot open missing.kr216"
+                -DSTDOUT_EMPTY=1
+                -P "${KR216_CHECK_VMCLI}")
 
     add_test(NAME display_invalid_mode
         COMMAND ${CMAKE_COMMAND}
@@ -317,6 +459,63 @@ if(KR216_BUILD_GUEST_TESTS)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/guest_abi_callee_saved
                 -DEXPECT_EXIT=42
                 -P ${CMAKE_SOURCE_DIR}/cmake/BuildGuestProgram.cmake)
+
+    # The deprecated spellings must be pure aliases: the same image, the same
+    # stdout, the same exit status as their canonical names, and exactly the one
+    # warning the contract fixes on stderr. The images come from the guest rows
+    # above, so these rows depend on them.
+    set(vmcli_hello "${CMAKE_CURRENT_BINARY_DIR}/guest_hello/program.kr216")
+
+    add_test(NAME vmcli_alias_max_steps
+        COMMAND ${CMAKE_COMMAND}
+                "-DVM=$<TARGET_FILE:kr216_emu>"
+                -DVM_NAME=kr216
+                "-DIMAGE=${vmcli_hello}"
+                "-DLEGACY=--kr216.display-dump|--max-instructions|0"
+                "-DCANONICAL=--kr216.display-dump|--max-steps|0"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=Hello, KR216!"
+                "-DWARNING_FROM=--max-instructions" "-DWARNING_TO=--max-steps"
+                -P "${KR216_CHECK_VMCLI_ALIAS}")
+
+    add_test(NAME vmcli_alias_display_dump
+        COMMAND ${CMAKE_COMMAND}
+                "-DVM=$<TARGET_FILE:kr216_emu>"
+                -DVM_NAME=kr216
+                "-DIMAGE=${vmcli_hello}"
+                "-DLEGACY=--display-dump|--max-steps|0"
+                "-DCANONICAL=--kr216.display-dump|--max-steps|0"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=Hello, KR216!"
+                "-DWARNING_FROM=--display-dump" "-DWARNING_TO=--kr216.display-dump"
+                -P "${KR216_CHECK_VMCLI_ALIAS}")
+
+    add_test(NAME vmcli_alias_dump_disassembly
+        COMMAND ${CMAKE_COMMAND}
+                "-DVM=$<TARGET_FILE:kr216_emu>"
+                -DVM_NAME=kr216
+                "-DIMAGE=${vmcli_hello}"
+                "-DLEGACY=--dump-disassembly|--max-steps|0"
+                "-DCANONICAL=--kr216.dump-disassembly|--max-steps|0"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=0200"
+                "-DWARNING_FROM=--dump-disassembly" "-DWARNING_TO=--kr216.dump-disassembly"
+                -P "${KR216_CHECK_VMCLI_ALIAS}")
+    set_tests_properties(vmcli_alias_max_steps vmcli_alias_display_dump
+                         vmcli_alias_dump_disassembly PROPERTIES DEPENDS guest_hello)
+
+    # Budget, trap, guest status and clean halt under both policies. Everything
+    # after the first fixture comes from the guest rows, so this row depends on
+    # them.
+    add_test(NAME vmcli_exit_policy_codes
+        COMMAND ${CMAKE_COMMAND}
+                "-DVM=$<TARGET_FILE:kr216_emu>"
+                "-DHELLO=${vmcli_hello}"
+                "-DTRAP=${CMAKE_CURRENT_BINARY_DIR}/guest_trap_report/program.kr216"
+                "-DABI=${CMAKE_CURRENT_BINARY_DIR}/guest_abi/program.kr216"
+                -P "${KR216_CHECK_VMCLI_EXIT_CODES}")
+    set_tests_properties(vmcli_exit_policy_codes PROPERTIES
+        DEPENDS "guest_hello;guest_abi;guest_trap_report")
 else()
     message(STATUS "guest program tests skipped: KRC_EXECUTABLE/KRLD_EXECUTABLE not found")
 endif()

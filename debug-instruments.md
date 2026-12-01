@@ -114,7 +114,7 @@ trap (vector, faulting PC, access address, width, direction, fetch) and the repo
 prints it:
 
 ```sh
-kr216 program.kr216 --symbols program.sym --display-dump
+kr216 vm program.kr216 --symbols program.sym --kr216.display-dump
 trap 4 (address error) at 0x0000 while reading 2 bytes
   pc 0x027B  boom+0x0029
   fp=0xFEE6 sp=0xFEE0 r2=0x0000 r3=0x0000 r4=0x0002 r5=0x0000
@@ -140,7 +140,7 @@ trap 4 (address error) at 0x0000 while reading 2 bytes
   can hold a code address too, which is why a candidate is kept separate from `#n`.
 - Traps are resumable in this architecture: a nonzero vector word enters a handler and
   `IRET` clears the record, so the report appears only when the machine stops
-  (`Faulted`). The `--display-dump` screen is printed on that path too.
+  (`Faulted`). The `--kr216.display-dump` screen is printed on that path too.
 
 ## How to use them together
 

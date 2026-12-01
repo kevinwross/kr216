@@ -2,23 +2,39 @@
 //
 // The console's output goes to stdout and the diagnostics to stderr, so a guest program's
 // bytes survive redirection. The exit status follows the guest's `exit` call, which is what a
-// test harness checks.
+// test harness checks. The command line is the family's `krvm surface 1` grammar (ADR 0074,
+// docs/vm-cli.md in the compiler checkout), parsed by `krc::vmcli`; `cli.h` declares the kr216
+// row and the exit-status mapping.
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "kr216/image.h"
 #include "kr216/machine.h"
+
+#include "krc/vmcli/help.h"
+#include "krc/vmcli/parse.h"
+#include "krc/vmcli/schema.h"
+#include "krc/vmcli/spec.h"
+#include "krc/vmcli/version.h"
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+#include "cli.h"
 
 #if defined(KR216_HAS_PRESENTER)
 #include "display_session.h"
@@ -26,59 +42,61 @@
 
 namespace {
 
-void usage(const char* program) {
-    std::fprintf(stderr,
-                 "usage: %s [--max-steps N] [--input TEXT] [--inputfile PATH]\n"
-                 "          [--display[=MODE]] [--screenshot PATH] [--display-input TEXT]\n"
-                 "          [--display-inputfile PATH] [--display-dump] [--dump-disassembly]\n"
-                 "          [--symbols PATH] image\n"
-                 "\n"
-                 "  --max-steps N         stop after N instructions (default 10000000; 0 = no limit)\n"
-                 "  --max-instructions N  alias for --max-steps\n"
-                 "  --input TEXT          console input the guest can read with SYS read (debug serial)\n"
-                 "  --inputfile PATH      queue a file's console input, then read stdin\n"
-                 "  --console-input TEXT  canonical spelling of --input\n"
-                 "  --console-inputfile PATH  canonical spelling of --inputfile\n"
-                 "  --console             run with stdin and stdout as the guest console\n"
-                 "  --display[=MODE]      present the text display in a window; MODE is auto (the\n"
-                 "                        compiled backend), window (require a platform window) or\n"
-                 "                        headless/null (no window). Off by default, so a run without\n"
-                 "                        it is headless and unchanged\n"
-                 "  --screenshot PATH     write the last presented screen as a binary P6 PPM; implies\n"
-                 "                        --display=headless when --display is not given\n"
-                 "  --display-input TEXT  scripted text for the display line editor (stdin); the input\n"
-                 "                        source closes when the text is exhausted, so the guest sees EOF\n"
-                 "  --display-inputfile PATH  read that display input from a file instead\n"
-                 "  --display-dump        print the console bytes and the display screen after the run\n"
-                 "  --kr216.display-dump  canonical spelling of --display-dump\n"
-                 "  --dump-disassembly    print the executable section's instructions first\n"
-                 "  --kr216.dump-disassembly  canonical spelling of --dump-disassembly\n"
-                 "  -h, --help            print this help and exit\n"
-                 "  --symbols PATH        label the trap PC and stack from a `krc --dump-symbols` listing\n",
-                 program);
+using kr216::cli::StopKind;
+
+// The generated documents are compared byte for byte by another program: the
+// family's schema golden is LF, so the Windows CRT must not translate the
+// document's newlines through text mode. Only the document writers switch; the
+// machine's own report lines keep their existing line endings.
+void prepare_document_stdout() {
+#if defined(_WIN32)
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
+}
+
+void write_line(std::string_view text, std::FILE* out) {
+    if (!text.empty()) {
+        std::fwrite(text.data(), 1, text.size(), out);
+    }
+    std::fputc('\n', out);
+}
+
+void print_help(const krc::vmcli::VmSpec& vm) {
+    prepare_document_stdout();
+    const std::string help = krc::vmcli::help_text(vm);
+    std::fwrite(help.data(), 1, help.size(), stdout);
+}
+
+// The surface token leads the tuple so a harness can check the contract before
+// reading anything else (docs/vm-cli.md, "Invocation").
+void print_version() {
+    prepare_document_stdout();
+    write_line(krc::vmcli::versionText(), stdout);
+}
+
+void print_schema() {
+    prepare_document_stdout();
+    const std::string schema = krc::vmcli::schema_json();
+    std::fwrite(schema.data(), 1, schema.size(), stdout);
 }
 
 // The emulator's --display mode. Off is the default: no presenter is created, no window opens
-// and every existing command behaves exactly as it did before the option existed.
+// and every existing command behaves exactly as it did before the option existed. The family
+// parser validates the word against the shared display enum, so every value it hands here is
+// one of the four.
 enum class DisplayMode : std::uint8_t { Off = 0, Auto = 1, Window = 2, Headless = 3 };
 
-// Accepts the surface-1 spelling set of docs/vm-cli.md plus `null`, the spelling this VM's
-// docs give for the headless mode (the display ABI's "no input" spelling has no window either,
-// so both map to the null backend).
-bool parse_display_mode(const std::string& value, DisplayMode& mode) {
+DisplayMode display_mode_for(std::string_view value) {
     if (value == "auto") {
-        mode = DisplayMode::Auto;
-        return true;
+        return DisplayMode::Auto;
     }
     if (value == "window") {
-        mode = DisplayMode::Window;
-        return true;
+        return DisplayMode::Window;
     }
     if (value == "headless" || value == "null") {
-        mode = DisplayMode::Headless;
-        return true;
+        return DisplayMode::Headless;
     }
-    return false;
+    return DisplayMode::Off;
 }
 
 // A function range from a `krc --dump-symbols` listing:
@@ -225,12 +243,23 @@ void print_stack(const kr216::Machine& machine,
     }
 }
 
-}  // namespace
+// Runs one parsed command line. The machine is the same one the hand-written
+// option loop drove; the parser has validated the grammar, the alias resolution
+// and every value's syntax, so this function only applies the options and maps
+// the stop to the selected exit policy.
+int run_image(const krc::vmcli::VmSpec& spec, const krc::vmcli::ExitPolicy& policy,
+              const krc::vmcli::ParseResult& parsed) {
+    const krc::vmcli::LegacyExitCodes& legacy = spec.legacy_exit;
+    const auto status = [&policy, &legacy](StopKind kind, int guest_status = 0) {
+        return kr216::cli::exit_status(policy, legacy, kind, guest_status);
+    };
+    const auto host_error = [&status](std::string_view message) {
+        write_line(message, stderr);
+        return status(StopKind::HostError);
+    };
 
-int main(int argc, char** argv) {
     std::size_t budget = 10'000'000;
     std::string input;
-    bool dump = false;
     bool console = false;
     bool stdin_fallback = false;
     bool display_dump = false;
@@ -247,7 +276,6 @@ int main(int argc, char** argv) {
     // release build then read garbage and delivered no input.
     std::size_t display_position = 0;
     std::string symbols_path;
-    const char* image_path = nullptr;
 
     // The four debugging instruments described in debug-instruments.md. They are
     // per-invocation state, not machine state, so they live beside the other
@@ -261,141 +289,108 @@ int main(int argc, char** argv) {
     bool page = false;
     std::uint16_t page_base = 0;
     bool frame_pointer = false;
+    bool dump = false;
 
-    for (int index = 1; index < argc; ++index) {
-        const std::string argument = argv[index];
-        if ((argument == "--max-instructions" || argument == "--max-steps") &&
-            index + 1 < argc) {
-            budget = static_cast<std::size_t>(std::strtoull(argv[++index], nullptr, 0));
-        } else if ((argument == "--input" || argument == "--console-input") &&
-                   index + 1 < argc) {
-            input = argv[++index];
-        } else if ((argument == "--inputfile" || argument == "--console-inputfile") &&
-                   index + 1 < argc) {
-            const char* path = argv[++index];
-            std::ifstream input_file(path, std::ios::binary);
+    // `--quiet` and `--exit-policy` were read from the parse result before this
+    // function ran; the informational names never appear here.
+    for (const krc::vmcli::ParsedOption& option : parsed.options) {
+        if (option.name == "--max-steps") {
+            budget = static_cast<std::size_t>(kr216::cli::option_number(option));
+        } else if (option.name == "--console-input") {
+            input = option.value;
+        } else if (option.name == "--console-inputfile") {
+            std::ifstream input_file(option.value, std::ios::binary);
             if (!input_file) {
-                std::fprintf(stderr, "kr216: cannot open %s\n", path);
-                return 2;
+                return host_error("kr216: cannot open " + option.value);
             }
             input.assign(std::istreambuf_iterator<char>(input_file),
                          std::istreambuf_iterator<char>());
-            stdin_fallback = true;
-        } else if (argument == "--console") {
+            // The deprecated --inputfile spelling also fell back to stdin once the
+            // script was exhausted; the alias keeps that, while the canonical
+            // spelling queues its bytes only (docs/vm-cli.md, "Input devices").
+            stdin_fallback = option.spelling == "--inputfile";
+        } else if (option.name == "--console") {
             console = true;
-        } else if (argument == "--display") {
-            display_requested = true;
-            display_mode = DisplayMode::Auto;
-        } else if (argument.rfind("--display=", 0) == 0) {
-            const std::string value = argument.substr(std::strlen("--display="));
-            if (!parse_display_mode(value, display_mode)) {
-                std::fprintf(stderr,
-                             "kr216: invalid value for '--display': '%s' "
-                             "(expected one of auto|window|headless|null)\n",
-                             value.c_str());
-                return 2;
-            }
-            display_requested = true;
-        } else if (argument == "--screenshot" && index + 1 < argc) {
-            screenshot_path = argv[++index];
-            screenshot_given = true;
-        } else if (argument.rfind("--screenshot=", 0) == 0) {
-            screenshot_path = argument.substr(std::strlen("--screenshot="));
-            screenshot_given = true;
-        } else if (argument == "--screenshot") {
-            std::fprintf(stderr, "kr216: option '--screenshot' needs a value (<path>)\n");
-            return 2;
-        } else if (argument == "--display-input" && index + 1 < argc) {
-            display_input = argv[++index];
+        } else if (option.name == "--display-input") {
+            display_input = option.value;
             display_input_given = true;
-        } else if (argument == "--display-inputfile" && index + 1 < argc) {
-            const char* path = argv[++index];
-            std::ifstream display_file(path, std::ios::binary);
+        } else if (option.name == "--display-inputfile") {
+            std::ifstream display_file(option.value, std::ios::binary);
             if (!display_file) {
-                std::fprintf(stderr, "kr216: cannot open %s\n", path);
-                return 2;
+                return host_error("kr216: cannot open " + option.value);
             }
             display_input.assign(std::istreambuf_iterator<char>(display_file),
                                  std::istreambuf_iterator<char>());
             display_input_given = true;
-        } else if (argument == "--display-dump" || argument == "--kr216.display-dump") {
+        } else if (option.name == "--display") {
+            display_requested = true;
+            display_mode = display_mode_for(option.value);
+        } else if (option.name == "--screenshot") {
+            screenshot_given = true;
+            screenshot_path = option.value;
+        } else if (option.name == "--symbols") {
+            symbols_path = option.value;
+        } else if (option.name == "--kr216.display-dump") {
             display_dump = true;
-        } else if (argument == "--symbols" && index + 1 < argc) {
-            symbols_path = argv[++index];
-        } else if (argument == "--dump-disassembly" ||
-                   argument == "--kr216.dump-disassembly") {
+        } else if (option.name == "--kr216.dump-disassembly") {
             dump = true;
-        } else if (argument == "--watch" && index + 1 < argc) {
-            watch_address = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 0));
-            watch = true;
-        } else if (argument == "--break" && index + 1 < argc) {
-            break_address = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 0));
-            breakpoint = true;
-        } else if (argument == "--break-max" && index + 1 < argc) {
-            break_limit = static_cast<unsigned>(std::strtoul(argv[++index], nullptr, 0));
-        } else if (argument == "--watch-page" && index + 1 < argc) {
-            page_base = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 0) & 0xF000u);
-            page = true;
-        } else if (argument == "--watch-fp") {
+        } else if (option.name == "--watch" || option.name == "--break" ||
+                   option.name == "--watch-page") {
+            const std::uint64_t value = kr216::cli::option_number(option);
+            if (!kr216::cli::address_fits(value)) {
+                return host_error(kr216::cli::address_out_of_range(spec, option));
+            }
+            if (option.name == "--watch") {
+                watch_address = static_cast<std::uint16_t>(value);
+                watch = true;
+            } else if (option.name == "--break") {
+                break_address = static_cast<std::uint16_t>(value);
+                breakpoint = true;
+            } else {
+                page_base = static_cast<std::uint16_t>(value & 0xF000u);
+                page = true;
+            }
+        } else if (option.name == "--break-max") {
+            break_limit = static_cast<unsigned>(kr216::cli::option_number(option));
+        } else if (option.name == "--watch-fp") {
             frame_pointer = true;
-        } else if (argument == "--help" || argument == "-h") {
-            usage(argv[0]);
-            return 0;
-        } else if (!argument.empty() && argument[0] == '-') {
-            usage(argv[0]);
-            return 2;
-        } else {
-            image_path = argv[index];
         }
     }
-    if (screenshot_given && screenshot_path.empty()) {
-        std::fprintf(stderr, "kr216: invalid value for '--screenshot': '' (expected <path>)\n");
-        return 2;
-    }
+
 #if !defined(KR216_HAS_PRESENTER)
     // The option exists in this build's help because the contract is the same everywhere; the
     // build that cannot honour it says so instead of silently running headless.
     if (display_requested || screenshot_given) {
-        std::fprintf(
-            stderr,
-            "kr216: display support is not built (configure with -DKR216_DISPLAY=ON)\n");
-        return 2;
+        return host_error(
+            "kr216: display support is not built (configure with -DKR216_DISPLAY=ON)");
     }
 #endif
-    if (image_path == nullptr) {
-        usage(argv[0]);
-        return 2;
-    }
 
     std::vector<FunctionSymbol> symbols;
-    if (!symbols_path.empty() &&
-        !load_symbols(symbols_path.c_str(), symbols)) {
-        return 2;
+    if (!symbols_path.empty() && !load_symbols(symbols_path.c_str(), symbols)) {
+        return status(StopKind::HostError);
     }
 
+    const std::string image_path(parsed.image);
     std::ifstream stream(image_path, std::ios::binary);
     if (!stream) {
-        std::fprintf(stderr, "kr216: cannot open %s\n", image_path);
-        return 2;
+        return host_error("kr216: cannot open " + image_path);
     }
     const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
                                           std::istreambuf_iterator<char>());
     if (!stream.eof() && stream.fail()) {
-        std::fprintf(stderr, "kr216: cannot read %s\n", image_path);
-        return 2;
+        return host_error("kr216: cannot read " + image_path);
     }
 
     kr216::Image image;
     std::string error;
     if (!kr216::Image::parse(bytes.data(), bytes.size(), image, error)) {
-        std::fprintf(stderr, "kr216: %s\n", error.c_str());
-        return 2;
+        return host_error("kr216: " + error);
     }
 
     kr216::Machine machine;
     if (!kr216::load(image, bytes.data(), machine, error)) {
-        std::fprintf(stderr, "kr216: %s\n", error.c_str());
-        return 2;
+        return host_error("kr216: " + error);
     }
     machine.set_console_input(input);
     if (console || stdin_fallback) {
@@ -481,24 +476,22 @@ int main(int argc, char** argv) {
         } else if (mode == DisplayMode::Window) {
             backend = krc::presenter::compiled_backend();
             if (backend == krc::presenter::Backend::Null) {
-                std::fprintf(stderr,
-                             "kr216: --display=window: this build has no window backend "
-                             "(only the null backend is compiled)\n");
-                return 2;
+                return host_error(
+                    "kr216: --display=window: this build has no window backend "
+                    "(only the null backend is compiled)");
             }
         }
         try {
             display_session = std::make_unique<kr216::DisplaySession>(
                 machine.display(), backend, std::string("kr216: ") + image_path);
         } catch (const std::invalid_argument& error) {
-            std::fprintf(stderr, "kr216: %s\n", error.what());
-            return 2;
+            return host_error(std::string("kr216: ") + error.what());
         }
         if (!display_session->valid()) {
-            std::fprintf(
-                stderr, "kr216: cannot open the %s display window\n",
-                std::string(krc::presenter::backend_name(display_session->backend())).c_str());
-            return 2;
+            return host_error(
+                std::string("kr216: cannot open the ") +
+                std::string(krc::presenter::backend_name(display_session->backend())) +
+                " display window");
         }
     }
 #endif
@@ -627,8 +620,7 @@ int main(int argc, char** argv) {
             (void)display_session->pump();
         }
         if (screenshot_given && !display_session->screenshot_ppm(screenshot_path)) {
-            std::fprintf(stderr, "kr216: cannot write screenshot %s\n", screenshot_path.c_str());
-            return 2;
+            return host_error("kr216: cannot write screenshot " + screenshot_path);
         }
         const std::uint64_t presentations = display_session->presentations();
         std::fprintf(stderr,
@@ -686,25 +678,25 @@ int main(int argc, char** argv) {
     if (display_closed) {
         std::fprintf(stderr, "kr216: display closed after %llu instructions\n",
                      static_cast<unsigned long long>(machine.state().retired));
-        return 0;
+        return status(StopKind::Clean, 0);
     }
 #endif
 
     switch (reason) {
     case kr216::StopReason::Exited:
-        return machine.exit_code();
+        return status(StopKind::Clean, machine.exit_code());
     case kr216::StopReason::Halted:
         if (stopped_at_break) {
-            return 0;
+            return status(StopKind::Clean, 0);
         }
         std::fprintf(stderr, "kr216: halted after %llu instructions\n",
                      static_cast<unsigned long long>(machine.state().retired));
-        return 0;
+        return status(StopKind::Clean, 0);
     case kr216::StopReason::Running:
         if (!unlimited) {
             std::fprintf(stderr, "kr216: instruction budget exhausted (%zu)\n", budget);
         }
-        return 3;
+        return status(StopKind::Budget);
     case kr216::StopReason::Faulted: {
         const kr216::Trap& trap = machine.trap();
         const std::uint16_t pc = trap.valid ? trap.pc : machine.state().r[14];
@@ -749,8 +741,50 @@ int main(int argc, char** argv) {
                      machine.state().r[6], machine.state().r[7], machine.state().r[8],
                      machine.state().r[9]);
         print_stack(machine, symbols, pc, interrupted_sp);
-        return 4;
+        return status(StopKind::Trap);
     }
     }
-    return 4;
+    return status(StopKind::Trap);
+}
+
+}  // namespace
+
+// Surface 1's grammar is `<vm> vm <image> [options] [-- guest args]`; the bare
+// invocation this emulator has always had stays, so the `vm` word is optional and
+// dropped when it is the first argument. Everything after it is parsed by the
+// shared family parser, and the option loop above executes the result.
+int main(int argc, char** argv) {
+    const krc::vmcli::VmSpec& spec = kr216::cli::kVm;
+    int first = 1;
+    if (argc > 1 && std::string_view(argv[1]) == "vm") {
+        first = 2;
+    }
+    std::vector<std::string_view> args;
+    if (argc > first) {
+        args.reserve(static_cast<std::size_t>(argc - first));
+    }
+    for (int index = first; index < argc; ++index) {
+        args.emplace_back(argv[index]);
+    }
+    const std::vector<std::string_view> expanded = kr216::cli::expand_bare_display(args);
+    const krc::vmcli::ParseResult parsed = krc::vmcli::parse(spec, expanded);
+    const krc::vmcli::ExitPolicy& policy = kr216::cli::requested_policy(parsed);
+    if (!kr216::cli::requested_quiet(parsed)) {
+        for (const std::string& warning : parsed.warnings) {
+            write_line(warning, stderr);
+        }
+    }
+    if (parsed.informational()) {
+        switch (parsed.code) {
+            case krc::vmcli::ParseCode::Help: print_help(spec); return 0;
+            case krc::vmcli::ParseCode::Version: print_version(); return 0;
+            case krc::vmcli::ParseCode::DumpSchema: print_schema(); return 0;
+            default: break;
+        }
+    }
+    if (!parsed.ok()) {
+        write_line(krc::vmcli::format_error(spec, parsed.error), stderr);
+        return kr216::cli::exit_status(policy, spec.legacy_exit, StopKind::Usage, 0);
+    }
+    return run_image(spec, policy, parsed);
 }

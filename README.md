@@ -49,12 +49,13 @@ cmake --build --preset windows-msvc-debug
 ## Build and test
 
 `build.cmd` resolves the Windows toolchain and runs the preset's configure, build and `ctest`.
-The guest rows are opt-in, so on a fresh build directory it runs the **14 host tests** only. To
+The guest rows are opt-in, so on a fresh build directory it runs the **27 host tests** only. To
 run the whole suite, configure once with `-DKR216_BUILD_GUEST_TESTS=ON`; `krc` and `krld` must be
 reachable through `cmake/KrGuest.cmake` (a sibling `../krcompiler` build tree, or `KRG_KRC` and
-`KRG_KRLD`). The display rows need the installed `krc-presenter` package from the same prefix as
-`krc-display`; `-DKR216_DISPLAY=OFF` builds the emulator without it, as a documented headless
-build path:
+`KRG_KRLD`). The display and CLI rows need the installed `krc-presenter`, `krc-display` and
+`krc-vmcli` packages from one prefix (the same export set); configure with
+`-DCMAKE_PREFIX_PATH=<prefix>`, and `-DKR216_DISPLAY=OFF` builds the emulator without the
+presenter as a documented headless build path:
 
 ```powershell
 # Windows, from a Developer PowerShell (cmake on PATH); build.cmd then reuses this cache:
@@ -70,11 +71,9 @@ cmake --build --preset linux-gcc-debug
 ctest --preset linux-gcc-debug
 ```
 
-With the guest rows enabled the suite is **58 tests**: the instruction/encoding/frame/trap/FP/fuzz
-suites, guest programs compiled by `krc` and run on the emulator, the exception and container
-programs, and the density benchmark. At `c24c488` the Windows row is **57 of 58**:
-`density_benchmark` fails at 2.5699 bytes per instruction against the 2.5 target. WSL and BitWhiz
-were last run at `92a8716` (58 of 58) and have not been re-run since.
+With the guest rows enabled the suite is **85 tests**: the instruction/encoding/frame/trap/FP/fuzz
+suites, the `krvm surface 1` CLI rows, guest programs compiled by `krc` and run on the
+emulator, the exception and container programs, and the display rows.
 
 ## Build and run a C++ program
 
@@ -134,25 +133,40 @@ krdbg --kr216 examples/build/example.kr216
 
 ### Emulator options and the trap report
 
-`kr216` runs a `.kr216` image and exits with the guest's status. The options worth
-knowing:
+The emulator speaks the family's `krvm surface 1` grammar (ADR 0074,
+[`docs/vm-cli.md`](../krcompiler/docs/vm-cli.md)): `kr216 vm IMAGE [options] [-- guest args]`.
+The `vm` word is optional, so the older bare `kr216 IMAGE [options]` form keeps working, and
+options may come before or after the image. `--` ends option parsing. The surface names are
+canonical; the spellings this VM accepted before the contract are deprecated aliases that still
+work and print one warning, which `--quiet` suppresses:
 
 | Option | Effect |
 |---|---|
 | `--max-steps N` (`--max-instructions`) | instruction budget; `0` means no limit |
-| `--input TEXT`, `--console` | debug-serial console input |
-| `--display[=auto\|window\|headless]` | render the text display in a window; `headless` (or `null`) is the null backend, and the option is off by default |
+| `--console`, `--console-input TEXT` (`--input`), `--console-inputfile PATH` (`--inputfile`) | debug-serial console |
+| `--display[=auto\|window\|headless\|null]` | render the text display in a window; `headless`/`null` is the null backend, `auto` the compiled one; off by default |
 | `--screenshot PATH` | write the last presented screen as a binary P6 PPM; headless unless `--display` says otherwise |
-| `--display-input TEXT`, `--display-dump` | scripted display stdio, and the console/screen dump |
+| `--display-input TEXT`, `--display-inputfile PATH` | scripted display line-editor input |
+| `--kr216.display-dump` (`--display-dump`) | print the console bytes and the screen after the run |
+| `--kr216.dump-disassembly` (`--dump-disassembly`) | print the executable sections' instructions first |
 | `--symbols PATH` | function labels from `krc --dump-symbols image` |
-| `--break`, `--watch`, `--watch-page`, `--watch-fp` | the four debugging instruments |
+| `--watch`, `--break`, `--break-max`, `--watch-page`, `--watch-fp` | the debugging instruments |
+| `--exit-policy legacy\|family` | choose the exit-status policy; `legacy` is the default |
+| `--quiet` | suppress the deprecation warnings |
+| `-h`, `--help`, `--version`, `--dump-schema` | generated help, the surface-1 version tuple and the family schema document |
+
+The default `legacy` policy keeps the statuses this VM's users and scripts already read: 3 for
+the instruction budget, 4 for an unhandled trap, 2 for a usage or host error, and the guest's own
+status verbatim. `--exit-policy family` maps a host-caused stop to 124 (budget), 125 (host error
+or usage) and 126 (trap), and still passes the guest's status through.
 
 A windowed run forwards typed text, the editor keys and mouse clicks to the display device, and
 prints the backend and the deterministic presentation hash to stderr when it ends. The whole
 display path is headless-capable: `--display=null` and `--screenshot` open no window, and a build
 configured with `-DKR216_DISPLAY=OFF` links no presenter at all.
 
-A fault exits 4 and reports the failing access and the stack:
+A fault reports the failing access and the stack and exits 4 (126 under
+`--exit-policy family`):
 
 ```
 trap 4 (address error) at 0x0000 while reading 2 bytes

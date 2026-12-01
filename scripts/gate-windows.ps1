@@ -34,9 +34,9 @@ Set-Location $root
 # not guessed, and the configure below forces the option to the matching value so
 # a build directory reused from the other shape cannot report the wrong total.
 $expectedFull = @{
-    'windows-msvc-debug' = 68
+    'windows-msvc-debug' = 85
 }
-$expectedHostOnly = 14
+$expectedHostOnly = 27
 
 $doctor = Join-Path $root 'scripts/doctor.ps1'
 if (Test-Path $doctor) {

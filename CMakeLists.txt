@@ -45,6 +45,38 @@ else()
 endif()
 find_package(krc-display CONFIG REQUIRED)
 
+# krc::vmcli is the header-only `krvm surface 1` model and parser (ADR 0074,
+# docs/vm-cli.md); the emulator's CLI and its tests consume the same tables the
+# schema and the generated help are built from. It lives in the same install as
+# krc::display and krc::presenter: all five package configs load one
+# `krc-targets.cmake` export set, and including it a second time from another
+# prefix fails the configure. Pin the package to the install krc-display resolved
+# from, so the export set is loaded once, from one prefix.
+if(krc-display_DIR)
+    get_filename_component(_krc_display_prefix "${krc-display_DIR}/../../.." ABSOLUTE)
+    if(EXISTS "${_krc_display_prefix}/lib/cmake/krc-vmcli/krc-vmcli-config.cmake")
+        set(krc-vmcli_DIR "${_krc_display_prefix}/lib/cmake/krc-vmcli"
+            CACHE PATH "Directory containing krc-vmcli-config.cmake" FORCE)
+    endif()
+    unset(_krc_display_prefix)
+endif()
+find_package(krc-vmcli CONFIG REQUIRED)
+
+# The `--dump-schema` document and its JSON schema are the family's, not this
+# repository's: the golden and the schema live in the compiler checkout, like the
+# guest runtime and the packages. Both defaults point there so a sibling checkout
+# needs no extra configuration.
+set(KR216_VMCLI_GOLDEN
+    "${CMAKE_CURRENT_SOURCE_DIR}/../krcompiler/tests/fixtures/vmcli/surface1.json"
+    CACHE FILEPATH "The byte golden every VM's --dump-schema prints")
+set(KR216_VMCLI_SCHEMA
+    "${CMAKE_CURRENT_SOURCE_DIR}/../krcompiler/docs/vm-cli.schema.json"
+    CACHE FILEPATH "The JSON schema the --dump-schema document satisfies")
+# The schema validator is a Node script, like kr232's: the row exists only where a
+# validator can run, so a host without Node shows the skip in its row count
+# instead of passing silently.
+find_program(KR216_NODE_EXECUTABLE NAMES node)
+
 # src/ is host code, built by the host toolchain. src216/ is guest code, compiled by
 # `krc --target=kr216`, and is deliberately not part of this build: the boundary is which
 # compiler builds the tree (AGENTS.local.md, architecture boundaries).
